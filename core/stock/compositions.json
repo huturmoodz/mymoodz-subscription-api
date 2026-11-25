@@ -1,13 +1,13 @@
 {
   "_lisezmoi": [
     "Composition de chaque produit vendu (SKU Shopify) en composants physiques stockés chez MyLink.",
-    "Mêmes bundles que le fichier de paramétrage envoyé à MyLink (OMS v4 du 20/11/2026) : toute modification se fait ici ET chez MyLink.",
-    "Anciens produits (ancien ZÉRO, Bonnes Nuits, Bien-Être) : pas confiés à MyLink (OMS v4), donc absents de ce fichier ; leur stock reste géré à part.",
+    "Mêmes bundles que le fichier de paramétrage envoyé à MyLink (OMS v6 du 25/11/2026) : toute modification se fait ici ET chez MyLink.",
+    "Anciens produits (ancien ZÉRO, Bonnes Nuits, Bien-Être) : pas confiés à MyLink (OMS v6), donc absents de ce fichier ; leur stock reste géré à part.",
     "Ajouter un produit = ajouter une ligne dans « produits », sans toucher au code.",
     "Pack fixe : { \"SKU-COMPOSANT\": quantité, ... } -> stock du pack = le composant le plus limitant.",
     "Boîtes au choix (recharge à composer) : { \"au_choix_parmi\": [composants], \"nombre_de_boites\": N } -> stock = total des boîtes / N ; le composeur grise lui-même chaque saveur à son propre stock.",
     "« produits_maitres » : produits Shopify (handles) dont la fiche porte le VRAI stock d'un composant, celui que MyLink met à jour (Boîte ZÉRO, Boîte RITUEL, diffuseur).",
-    "Toute autre fiche qui porte le SKU d'un composant (recharge « 1 semaine », boîte cadeau…) est un miroir : son stock est recopié depuis la fiche maître, jamais compté à part.",
+    "Depuis le 25/11/2026, le SKU d'une boîte (BTE-…) n'existe que sur sa fiche maître : la recharge « 1 semaine » (SEM-…) et la boîte cadeau fidélité (CAD-…) ont leur propre SKU, déclaré ici comme un pack d'1 boîte. Une fiche qui reprendrait le SKU d'un composant serait traitée en miroir (stock recopié, jamais compté à part).",
     "« composants_dans_shopify » : uniquement si un composant MyLink a un autre SKU dans Shopify (vide depuis l'unification des SKU du 19/11/2026)."
   ],
   "composants_dans_shopify": {},
@@ -184,6 +184,30 @@
       "BTE-RIT-IC-03": 1,
       "BTE-RIT-PF-03": 1
     },
+    "SEM-ZERO-MEN-03": {
+      "BTE-ZERO-MEN-03": 1
+    },
+    "SEM-ZERO-CIT-03": {
+      "BTE-ZERO-CIT-03": 1
+    },
+    "SEM-ZERO-PAS-03": {
+      "BTE-ZERO-PAS-03": 1
+    },
+    "SEM-ZERO-FRA-03": {
+      "BTE-ZERO-FRA-03": 1
+    },
+    "SEM-RIT-BN-03": {
+      "BTE-RIT-BN-03": 1
+    },
+    "SEM-RIT-BE-03": {
+      "BTE-RIT-BE-03": 1
+    },
+    "SEM-RIT-IC-03": {
+      "BTE-RIT-IC-03": 1
+    },
+    "SEM-RIT-PF-03": {
+      "BTE-RIT-PF-03": 1
+    },
     "POD-ZERO-MEN-09": {
       "BTE-ZERO-MEN-03": 3
     },
@@ -207,6 +231,18 @@
     },
     "POD-RIT-PF-09": {
       "BTE-RIT-PF-03": 3
+    },
+    "CAD-ZERO-MEN-03": {
+      "BTE-ZERO-MEN-03": 1
+    },
+    "CAD-ZERO-CIT-03": {
+      "BTE-ZERO-CIT-03": 1
+    },
+    "CAD-ZERO-PAS-03": {
+      "BTE-ZERO-PAS-03": 1
+    },
+    "CAD-ZERO-FRA-03": {
+      "BTE-ZERO-FRA-03": 1
     }
   }
 }
