@@ -52,7 +52,7 @@ test('formules proposées : prix par jour et économie, formule actuelle repér�
   const f = formulaOptions(M1);
   assert.deepEqual(f.map((x) => x.boxes), [4, 8, 12]);
   assert.equal(f[0].current, true);
-  assert.equal(f[0].perDay, 1.66);
+  assert.equal(f[0].perDay, 1.63);
   assert.ok(f[1].savingPct > 0 && f[2].savingPct > f[1].savingPct);
 });
 

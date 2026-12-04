@@ -18,7 +18,7 @@ const DEFAULT_CONFIG = {
   // Prix d'abonnement de chaque formule (règles Seal « Recharge ZÉRO Saveurs »), utilisés quand
   // l'abonné change de formule depuis « Mes saveurs ». Surchargeables par KITS_CONFIG.
   formulaPrices: {
-    '55725002883413': '49.90',
+    '55725002883413': '48.90',
     '55725002916181': '89.80',
     '55725002948949': '119.70',
   },
