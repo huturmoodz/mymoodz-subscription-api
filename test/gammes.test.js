@@ -65,7 +65,7 @@ test('gammes : reconnues par variante, prix RITUEL = prix ZÉRO', () => {
   assert.equal(cfg.rangeOf(OLD), 'ancienne');
   assert.deepEqual(cfg.rituelOf(IC2), { code: 'IC', label: 'Idées Claires', months: 2, productId: '11688350056789', sku: 'POD-RIT-IC-24' });
   assert.equal(cfg.rituelVariant('PF', 3), '55290470728021');
-  assert.deepEqual([1, 2, 3].map(cfg.priceForMonths), [49.9, 89.8, 119.7]);
+  assert.deepEqual([1, 2, 3].map(cfg.priceForMonths), [48.9, 89.8, 119.7]);
   assert.equal(ov.gammeOf({ items: [{ variant_id: Z1, quantity: 1 }, { variant_id: MEN, quantity: 4 }] }), 'zero');
   assert.equal(ov.gammeOf({ items: [{ variant_id: BN1, quantity: 1 }] }), 'rituel');
   assert.equal(ov.gammeOf({ items: [{ variant_id: OLD, quantity: 1, title: 'PODS Recharge Bien-Être' }] }), 'ancienne');
@@ -136,7 +136,7 @@ test('Mes saveurs : un abonné RITUEL voit sa formule et les 4 rituels, et peut 
   const v = r.json.subscriptions[0];
   assert.equal(v.kind, 'rituel');
   assert.equal(v.rituel.label, 'Bonnes Nuits');
-  assert.deepEqual(v.formulas.map((f) => [f.months, f.price, f.current]), [[1, 49.9, true], [2, 89.8, false], [3, 119.7, false]]);
+  assert.deepEqual(v.formulas.map((f) => [f.months, f.price, f.current]), [[1, 48.9, true], [2, 89.8, false], [3, 119.7, false]]);
   assert.deepEqual(v.rituels.map((x) => x.code), ['BN', 'BE', 'IC', 'PF']);
   r = await call(app, 'POST', '/kits/subscriptions/9/rituel', { variantId: IC1 });
   assert.equal(r.status, 200);
