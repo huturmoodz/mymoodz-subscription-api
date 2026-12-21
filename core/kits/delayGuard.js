@@ -66,6 +66,31 @@ function toRelease(order, now = Date.now(), win = minutes()) {
     .filter((x) => x.holdIds.length);
 }
 
+// Après la levée (par ce serveur ou par Flow), Shopify n'envoie pas tout seul la demande au logisticien :
+// la demande reste « non traitée » (constaté le 21/12 sur MM#6228699). On l'envoie nous-mêmes.
+// Jamais une demande dont MyLink a accepté l'annulation (requestStatus CANCELLATION_ACCEPTED), jamais une
+// commande annulée ou remboursée, jamais une demande encore en attente (test, kit bloqué, fraude…).
+const REFUNDED = new Set(['REFUNDED', 'PARTIALLY_REFUNDED', 'VOIDED']);
+
+/** Demandes à envoyer au logisticien maintenant (calcul pur). */
+function toRequest(order, now = Date.now(), win = minutes()) {
+  if (!win || !order || order.cancelledAt || !order.createdAt) return [];
+  if (REFUNDED.has(String(order.displayFinancialStatus || ''))) return [];
+  const age = ageOf(order, now);
+  if (age < win * 60000 || age > 24 * 3600 * 1000) return [];
+  return fos(order).filter((fo) => fo.status === 'OPEN' && fo.requestStatus === 'UNSUBMITTED' && atLogistician(fo)
+    && !(fo.fulfillmentHolds || []).length
+    && (fo.lineItems?.nodes || []).some((l) => Number(l.remainingQuantity) > 0 && l.requiresShipping !== false));
+}
+
+/** Envoie au logisticien les demandes libérées d'une commande déjà lue. Retourne le nombre de demandes envoyées. */
+async function requestDue(order, now = Date.now()) {
+  const list = toRequest(order, now);
+  for (const fo of list) await shopify.submitFulfillmentRequest(fo.id);
+  if (list.length) console.log('[délai]', order.name, `${list.length} demande(s) envoyée(s) au logisticien`);
+  return list.length;
+}
+
 /** Retient les demandes concernées d'une commande déjà lue. Retourne le nombre de demandes retenues. */
 async function protect(order) {
   const list = toHold(order);
@@ -90,7 +115,10 @@ function scheduleRelease(order) {
   const wait = Math.max(0, minutes() * 60000 - ageOf(order, Date.now())) + 15000;
   const t = setTimeout(() => {
     timers.delete(id);
-    withLock(`order:${id}`, async () => releaseDue(await shopify.getOrder(id)))
+    withLock(`order:${id}`, async () => {
+      if (await releaseDue(await shopify.getOrder(id))) await new Promise((r) => setTimeout(r, 3000));
+      return requestDue(await shopify.getOrder(id));
+    })
       .catch((e) => console.error('[délai] levée', id, e.message));
   }, wait);
   if (t.unref) t.unref();
@@ -104,7 +132,9 @@ async function guardOrder(orderId) {
     const order = await shopify.getOrder(orderId);
     if (!order) return { skipped: true, reason: 'commande_introuvable' };
     const liberees = await releaseDue(order);
-    if (liberees) return { retenues: 0, liberees };
+    if (liberees) return { retenues: 0, liberees, envoyees: await requestDue(await shopify.getOrder(orderId)) };
+    const envoyees = await requestDue(order);
+    if (envoyees) return { retenues: 0, liberees: 0, envoyees };
     const retenues = await protect(order);
     const held = retenues || fos(order).some((fo) => (fo.fulfillmentHolds || []).some(isOurDelay));
     if (held) scheduleRelease(order);
@@ -124,13 +154,18 @@ async function sweep(now = Date.now()) {
     { q: `created_at:>=${since} fulfillment_status:unshipped status:open` }
   );
   let liberees = 0;
+  let envoyees = 0;
   for (const { id } of data?.orders?.nodes || []) {
     try {
-      liberees += await withLock(`order:${shopify.legacyId(id)}`, async () => releaseDue(await shopify.getOrder(id), now));
+      await withLock(`order:${shopify.legacyId(id)}`, async () => {
+        const n = await releaseDue(await shopify.getOrder(id), now);
+        liberees += n;
+        envoyees += await requestDue(await shopify.getOrder(id), now);
+      });
     } catch (e) { console.error('[délai] balayage', id, e.message); }
   }
-  if (liberees) console.log('[délai] balayage :', liberees, 'demande(s) libérée(s)');
-  return { liberees };
+  if (liberees || envoyees) console.log('[délai] balayage :', liberees, 'libérée(s),', envoyees, 'envoyée(s) au logisticien');
+  return { liberees, envoyees };
 }
 
-module.exports = { guardOrder, protect, releaseDue, sweep, toHold, toRelease, isDelayHold, minutes, HANDLE, MARK };
+module.exports = { guardOrder, protect, releaseDue, requestDue, sweep, toHold, toRelease, toRequest, isDelayHold, minutes, HANDLE, MARK };

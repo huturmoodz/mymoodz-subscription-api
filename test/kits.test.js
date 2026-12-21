@@ -407,3 +407,18 @@ test('commande de test : l\'attente de test couvre aussi la demande créée par 
   assert.ok(iTest >= 0 && iTest < iRelease, 'attente de test posée avant de lever les nôtres');
   shopify.addVariantsToOrder = savedAdd;
 });
+
+test('délai : après la levée, la demande part chez MyLink (jamais une annulation acceptée, un remboursement, une attente)', () => {
+  const now = Date.now();
+  const o = (ageMin, extra = {}) => ({ createdAt: new Date(now - ageMin * 60000).toISOString(), displayFinancialStatus: 'PAID', ...extra, fulfillmentOrders: { nodes: [
+    { id: 'libre', status: 'OPEN', requestStatus: 'UNSUBMITTED', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine(MEN, 4)] } },
+    { id: 'annulee', status: 'OPEN', requestStatus: 'CANCELLATION_ACCEPTED', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine(CIT, 4)] } },
+    { id: 'acceptee', status: 'IN_PROGRESS', requestStatus: 'ACCEPTED', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine(PAS, 4)] } },
+    { id: 'kit', status: 'ON_HOLD', requestStatus: 'UNSUBMITTED', fulfillmentHolds: [{ id: 'k', handle: 'mmz-kit' }], assignedLocation: MYLINK, lineItems: { nodes: [foLine(FRA, 4)] } },
+    { id: 'quai', status: 'OPEN', requestStatus: 'UNSUBMITTED', fulfillmentHolds: [], assignedLocation: QUAI, lineItems: { nodes: [foLine(MEN, 1)] } }] } });
+  assert.deepEqual(delayGuard.toRequest(o(10), now, 15), []);                              // avant 15 min : rien
+  assert.deepEqual(delayGuard.toRequest(o(16), now, 15).map((f) => f.id), ['libre']);     // après : seulement la demande libre MyLink
+  assert.deepEqual(delayGuard.toRequest(o(16, { displayFinancialStatus: 'REFUNDED' }), now, 15), []);
+  assert.deepEqual(delayGuard.toRequest(o(16, { cancelledAt: '2026-12-21' }), now, 15), []);
+  assert.deepEqual(delayGuard.toRequest(o(16), now, 0), []);                               // délai désactivé
+});
