@@ -151,6 +151,7 @@ query KitOrder($id: ID!) {
         id
         status
         fulfillmentHolds { id handle reasonNotes }
+        assignedLocation { location { id fulfillmentService { id } } }
         lineItems(first: 50) { nodes { id remainingQuantity requiresShipping lineItem { variant { id } } } }
       }
     }

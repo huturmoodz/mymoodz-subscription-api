@@ -303,9 +303,12 @@ test('Annulation alors que les boîtes sont déjà parties → bloqué + alerte 
   shopify.removeVariantsFromOrder = saved;
 });
 
-// ---------- Délai logisticien (flux Flow MMZ-DELAI-15) ----------
+// ---------- Délai logisticien (MMZ-DELAI-15, posé et levé par le serveur) ----------
 const delayGuard = require('../core/kits/delayGuard');
 const FLOW_DELAY = { id: 'hd', handle: '', reasonNotes: 'MMZ-DELAI-15 : délai avant envoi logisticien' };
+const POST_ACHAT = { id: 'pp', handle: '', reasonNotes: '' };   // attente de Shopify pendant la page après achat
+const MYLINK = { location: { id: 'gid://shopify/Location/126936613205', fulfillmentService: { id: 'gid://shopify/FulfillmentService/1' } } };
+const QUAI = { location: { id: 'gid://shopify/Location/52778729626', fulfillmentService: null } };
 const foLine = (variant, qty, requiresShipping = true) => ({ id: 'fl' + variant, remainingQuantity: qty, requiresShipping,
   lineItem: { variant: { id: `gid://shopify/ProductVariant/${variant}` } } });
 // Comme Shopify : une demande d'expédition déjà en attente ne reçoit pas les articles ajoutés → nouvelle demande, libre.
@@ -313,33 +316,51 @@ const addIntoNewFO = async (id, adds) => {
   calls.push(['add', adds]);
   adds.forEach((a) => ORDER.lineItems.nodes.push({ id: 'n' + a.variantId, quantity: a.quantity, currentQuantity: a.quantity,
     variant: { id: `gid://shopify/ProductVariant/${a.variantId}` }, customAttributes: [] }));
-  ORDER.fulfillmentOrders.nodes.push({ id: 'foBoxes', status: 'OPEN', fulfillmentHolds: [], lineItems: { nodes: adds.map((a) => foLine(a.variantId, a.quantity)) } });
+  ORDER.fulfillmentOrders.nodes.push({ id: 'foBoxes', status: 'OPEN', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: adds.map((a) => foLine(a.variantId, a.quantity)) } });
 };
 
-test('délai : désactivé par défaut, et inactif si Flow n\'a pas posé son attente (personne ne lèverait la nôtre)', () => {
+test('délai : désactivé par défaut ; actif, il retient même une commande déjà suspendue par la page après achat', () => {
   delete process.env.DELAY_GUARD_MINUTES;
   const o = { createdAt: new Date().toISOString(), fulfillmentOrders: { nodes: [
-    { id: 'a', status: 'ON_HOLD', fulfillmentHolds: [FLOW_DELAY], lineItems: { nodes: [foLine(MEN, 1)] } },
-    { id: 'b', status: 'OPEN', fulfillmentHolds: [], lineItems: { nodes: [foLine(CIT, 1)] } }] } };
+    { id: 'a', status: 'ON_HOLD', fulfillmentHolds: [POST_ACHAT], assignedLocation: MYLINK, lineItems: { nodes: [foLine(MEN, 1)] } },
+    { id: 'b', status: 'OPEN', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine(CIT, 1)] } },
+    { id: 'quai', status: 'OPEN', fulfillmentHolds: [], assignedLocation: QUAI, lineItems: { nodes: [foLine(PAS, 1)] } }] } };
   assert.equal(delayGuard.minutes(), 0);
   assert.deepEqual(delayGuard.toHold(o), []);
+  // 71 Quai (préparé à la main) : jamais retenu. MyLink : retenu, même déjà suspendu par une autre appli.
+  assert.deepEqual(delayGuard.toHold(o, Date.now(), 15).map((f) => f.id), ['a', 'b']);
+  // Déjà retenu par le délai (serveur ou Flow) : pas une 2e fois
+  o.fulfillmentOrders.nodes[0].fulfillmentHolds = [POST_ACHAT, FLOW_DELAY];
   assert.deepEqual(delayGuard.toHold(o, Date.now(), 15).map((f) => f.id), ['b']);
-  o.fulfillmentOrders.nodes[0].fulfillmentHolds = [];
-  assert.deepEqual(delayGuard.toHold(o, Date.now(), 15), []);
 });
 
-test('délai : seulement les nouvelles demandes physiques d\'une commande de moins de 14 min', () => {
+test('délai : seulement les demandes physiques confiées à MyLink, commande de moins de 14 min', () => {
   const now = Date.now();
   const o = { createdAt: new Date(now - 5 * 60000).toISOString(), fulfillmentOrders: { nodes: [
-    { id: 'flow', status: 'ON_HOLD', fulfillmentHolds: [FLOW_DELAY], lineItems: { nodes: [foLine(MEN, 4)] } },
-    { id: 'upsell', status: 'OPEN', fulfillmentHolds: [], lineItems: { nodes: [foLine(CIT, 4)] } },
-    { id: 'appli', status: 'OPEN', fulfillmentHolds: [], lineItems: { nodes: [foLine('999', 1, false)] } },     // application numérique
-    { id: 'recharge', status: 'OPEN', fulfillmentHolds: [], lineItems: { nodes: [foLine(M1, 1)] } },            // ligne Recharge seule
-    { id: 'kit', status: 'ON_HOLD', fulfillmentHolds: [{ id: 'k', handle: 'mmz-kit', reasonNotes: 'MMZ-KIT' }], lineItems: { nodes: [foLine(PAS, 4)] } },
-    { id: 'partie', status: 'CLOSED', fulfillmentHolds: [], lineItems: { nodes: [foLine(FRA, 0)] } }] } };
+    { id: 'flow', status: 'ON_HOLD', fulfillmentHolds: [FLOW_DELAY], assignedLocation: MYLINK, lineItems: { nodes: [foLine(MEN, 4)] } },
+    { id: 'upsell', status: 'OPEN', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine(CIT, 4)] } },
+    { id: 'appli', status: 'OPEN', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine('999', 1, false)] } },     // application numérique
+    { id: 'recharge', status: 'OPEN', fulfillmentHolds: [], assignedLocation: QUAI, lineItems: { nodes: [foLine(M1, 1)] } },            // ligne Recharge seule
+    { id: 'kit', status: 'ON_HOLD', fulfillmentHolds: [{ id: 'k', handle: 'mmz-kit', reasonNotes: 'MMZ-KIT' }], assignedLocation: MYLINK, lineItems: { nodes: [foLine(PAS, 4)] } },
+    { id: 'partie', status: 'CLOSED', fulfillmentHolds: [], assignedLocation: MYLINK, lineItems: { nodes: [foLine(FRA, 0)] } }] } };
   assert.deepEqual(delayGuard.toHold(o, now, 15).map((f) => f.id), ['upsell', 'kit']);
   assert.deepEqual(delayGuard.toHold({ ...o, createdAt: new Date(now - 14 * 60000).toISOString() }, now, 15), []);
   assert.deepEqual(delayGuard.toHold({ ...o, cancelledAt: '2026-11-20' }, now, 15), []);
+});
+
+test('délai : levé à 15 min depuis la création, seulement notre attente (jamais 15 + 15, jamais un kit bloqué)', () => {
+  const now = Date.now();
+  const ours = { id: 'd1', handle: 'mmz-delai', reasonNotes: 'MMZ-DELAI-15 : délai avant envoi logisticien (serveur)' };
+  const blocked = { id: 'k1', handle: 'mmz-kit', reasonNotes: 'MMZ-KIT bloquée : surplus' };
+  const test = { id: 't1', handle: 'mmz-test', reasonNotes: 'MMZ-TEST' };
+  const o = (ageMin) => ({ createdAt: new Date(now - ageMin * 60000).toISOString(), fulfillmentOrders: { nodes: [
+    { id: 'ok', status: 'ON_HOLD', fulfillmentHolds: [ours], assignedLocation: MYLINK, lineItems: { nodes: [foLine(MEN, 4)] } },
+    { id: 'kit', status: 'ON_HOLD', fulfillmentHolds: [blocked, ours], assignedLocation: MYLINK, lineItems: { nodes: [foLine(CIT, 4)] } },
+    { id: 'test', status: 'ON_HOLD', fulfillmentHolds: [test], assignedLocation: MYLINK, lineItems: { nodes: [foLine(PAS, 4)] } },
+    { id: 'flow', status: 'ON_HOLD', fulfillmentHolds: [FLOW_DELAY], assignedLocation: MYLINK, lineItems: { nodes: [foLine(FRA, 4)] } }] } });
+  assert.deepEqual(delayGuard.toRelease(o(14), now, 15), []);                       // avant 15 min : rien
+  const r = delayGuard.toRelease(o(15), now, 15);                                   // à 15 min : nos attentes seulement
+  assert.deepEqual(r.map((x) => [x.fo.id, x.holdIds]), [['ok', ['d1']], ['kit', ['d1']]]);   // le blocage mmz-kit reste
 });
 
 test('délai actif : les boîtes ajoutées (nouvelle demande) restent retenues 15 min, la ligne Recharge est close', async () => {

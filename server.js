@@ -339,6 +339,10 @@ app.listen(PORT, () => {
   const base = (process.env.KITS_PUBLIC_URL || 'https://mymoodz-subscription-api.onrender.com').replace(/\/$/, '');
   // Reste éveillé de 7 h à minuit (heure de Paris) : pas d'attente pour les clients en journée
   require('./core/keepAwake').start(base);
+  // Délai logisticien : balayage de secours des attentes « MMZ-DELAI-15 » échues (rien si DELAY_GUARD_MINUTES=0)
+  const balayer = () => delayGuard.sweep().catch((e) => console.error('[délai] balayage', e.message));
+  setTimeout(balayer, 20000);
+  setInterval(balayer, 5 * 60 * 1000);
   ensureOrderWebhook(base + '/webhooks/shopify/orders')
     .then((r) => console.log('[kits] webhook commandes', JSON.stringify(r)))
     .catch((e) => console.error('[kits] webhook commandes non créé :', e.message));
