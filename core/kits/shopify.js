@@ -137,6 +137,7 @@ query KitOrder($id: ID!) {
     customAttributes { key value }
     cancelledAt
     displayFulfillmentStatus
+    displayFinancialStatus
     lineItems(first: 100) {
       nodes {
         id
@@ -150,6 +151,7 @@ query KitOrder($id: ID!) {
       nodes {
         id
         status
+        requestStatus
         fulfillmentHolds { id handle reasonNotes }
         assignedLocation { location { id fulfillmentService { id } } }
         lineItems(first: 50) { nodes { id remainingQuantity requiresShipping lineItem { variant { id } } } }
@@ -174,6 +176,20 @@ async function holdFulfillmentOrder(foId, notes, handle = 'mmz-kit') {
     { id: foId, hold: { reason: 'OTHER', reasonNotes: notes, handle, notifyMerchant: false } }
   );
   return assertNoUserErrors(data.fulfillmentOrderHold, 'fulfillmentOrderHold');
+}
+
+/** Envoie la demande d'expédition au logisticien (MyLink), sans prévenir le client. */
+async function submitFulfillmentRequest(foId) {
+  const data = await graphql(
+    `mutation Submit($id: ID!) {
+      fulfillmentOrderSubmitFulfillmentRequest(id: $id, notifyCustomer: false) {
+        submittedFulfillmentOrder { id status requestStatus }
+        userErrors { field message }
+      }
+    }`,
+    { id: foId }
+  );
+  return assertNoUserErrors(data.fulfillmentOrderSubmitFulfillmentRequest, 'fulfillmentOrderSubmitFulfillmentRequest');
 }
 
 async function releaseFulfillmentOrderHold(foId, holdIds) {
@@ -312,5 +328,5 @@ async function removeTags(orderId, tags) {
 
 module.exports = {
   graphql, getToken, gid, legacyId, verifyShopifyWebhook, ensureOrderWebhook,
-  getOrder, holdFulfillmentOrder, releaseFulfillmentOrderHold, addVariantsToOrder, removeVariantsFromOrder, addTags, removeTags, fulfillWithoutShipping,
+  getOrder, holdFulfillmentOrder, releaseFulfillmentOrderHold, submitFulfillmentRequest, addVariantsToOrder, removeVariantsFromOrder, addTags, removeTags, fulfillWithoutShipping,
 };
