@@ -13,6 +13,7 @@ const { analyse, storedPerUnit, applyToSubscription } = require('./subscriptionK
 const { requireCustomer } = require('./customerAuth');
 const { withLock } = require('./lock');
 const { changeFormula, formulaOptions, FormulaError } = require('./formula');
+const { sealFailure, refusal } = require('../portal/errors');
 const { swapRituel, rituelOptions, rituelLines } = require('./rituel');
 const { rituelOf, isRituelVariant } = require('./config');
 
@@ -26,7 +27,7 @@ router.use((req, res, next) => {
   const arr = (hits.get(key) || []).filter((t) => now - t < 10 * 60 * 1000);
   arr.push(now);
   hits.set(key, arr);
-  if (arr.length > 30) return res.status(429).json({ ok: false, error: 'Trop de requêtes, réessayez dans quelques minutes.' });
+  if (arr.length > 30) return res.status(429).json({ ok: false, code: 'rate_limited', error: 'Trop de requêtes, réessayez dans quelques minutes.' });
   return next();
 });
 
@@ -93,32 +94,32 @@ router.get('/subscriptions', async (req, res) => {
     return res.json({ ok: true, subscriptions: mine });
   } catch (e) {
     console.error('[kits/flavors] liste', e.message, e.seal || '');
-    return res.status(502).json({ ok: false, error: 'Impossible de lire vos abonnements pour le moment.' });
+    return res.status(502).json({ ok: false, code: 'read_failed', error: 'Impossible de lire vos abonnements pour le moment.' });
   }
 });
 
 router.post('/subscriptions/:id/composition', async (req, res) => {
   const id = String(req.params.id || '');
-  if (!/^\d+$/.test(id)) return res.status(400).json({ ok: false, error: 'Abonnement invalide.' });
+  if (!/^\d+$/.test(id)) return res.status(400).json(refusal('Abonnement invalide.'));
   try {
     const result = await withLock(`sub:${id}`, async () => {
       const sub = await seal.getSubscription(id);
-      if (!owns(sub, req.customer)) return { status: 404, body: { ok: false, error: 'Abonnement introuvable.' } };
+      if (!owns(sub, req.customer)) return { status: 404, body: refusal('Abonnement introuvable.') };
       const { parents } = analyse(sub);
-      if (!parents.length) return { status: 400, body: { ok: false, error: 'Cet abonnement ne contient pas de recharge à composer.' } };
+      if (!parents.length) return { status: 400, body: refusal('Cet abonnement ne contient pas de recharge à composer.') };
 
       const target = monthsOf(parents[0].variant_id) * config.boxesPerMonth;
       const map = new Map();
       for (const [variantId, q] of Object.entries(req.body?.composition || {})) {
         const n = Number(q);
         if (!Number.isInteger(n) || n < 0 || n > target) {
-          return { status: 400, body: { ok: false, error: 'Quantité invalide.' } };
+          return { status: 400, body: { ok: false, code: 'bad_choice', error: 'Quantité invalide.' } };
         }
         if (n > 0) map.set(String(variantId), n);
       }
       const check = validateComposition(map, target);
       if (!check.ok) {
-        return { status: 400, body: { ok: false, error: `Choisissez exactement ${target} boîtes (actuellement ${totalOf(map)}).` } };
+        return { status: 400, body: { ok: false, code: 'box_count', n: target, error: `Choisissez exactement ${target} boîtes (actuellement ${totalOf(map)}).` } };
       }
       await applyToSubscription(sub, check.map);
       const fresh = await seal.getSubscription(id);
@@ -127,7 +128,7 @@ router.post('/subscriptions/:id/composition', async (req, res) => {
     return res.status(result.status).json(result.body);
   } catch (e) {
     console.error('[kits/flavors] modification', id, e.message, e.seal || '');
-    return res.status(502).json({ ok: false, error: "La modification n'a pas pu être enregistrée. Réessayez dans un instant." });
+    return res.status(502).json(sealFailure(e));
   }
 });
 
@@ -135,12 +136,12 @@ router.post('/subscriptions/:id/composition', async (req, res) => {
 router.post('/subscriptions/:id/formula', async (req, res) => {
   const id = String(req.params.id || '');
   const variantId = String(req.body?.variantId || '');
-  if (!/^\d+$/.test(id)) return res.status(400).json({ ok: false, error: 'Abonnement invalide.' });
-  if (!isParentVariant(variantId)) return res.status(400).json({ ok: false, error: 'Formule invalide.' });
+  if (!/^\d+$/.test(id)) return res.status(400).json(refusal('Abonnement invalide.'));
+  if (!isParentVariant(variantId)) return res.status(400).json(refusal('Formule invalide.'));
   try {
     const result = await withLock(`sub:${id}`, async () => {
       const sub = await seal.getSubscription(id);
-      if (!owns(sub, req.customer)) return { status: 404, body: { ok: false, error: 'Abonnement introuvable.' } };
+      if (!owns(sub, req.customer)) return { status: 404, body: refusal('Abonnement introuvable.') };
       const r = await changeFormula(sub, variantId);
       const fresh = await seal.getSubscription(id);
       console.log('[kits/flavors] formule', id, r);
@@ -148,9 +149,9 @@ router.post('/subscriptions/:id/formula', async (req, res) => {
     });
     return res.status(result.status).json(result.body);
   } catch (e) {
-    if (e instanceof FormulaError) return res.status(400).json({ ok: false, error: e.message });
+    if (e instanceof FormulaError) return res.status(400).json(refusal(e.message));
     console.error('[kits/flavors] formule', id, e.message, e.seal || '');
-    return res.status(502).json({ ok: false, error: "Le changement de formule n'a pas pu être enregistré. Réessaie dans un instant, rien n'a été modifié." });
+    return res.status(502).json(sealFailure(e));
   }
 });
 
@@ -158,12 +159,12 @@ router.post('/subscriptions/:id/formula', async (req, res) => {
 router.post('/subscriptions/:id/rituel', async (req, res) => {
   const id = String(req.params.id || '');
   const variantId = String(req.body?.variantId || '');
-  if (!/^\d+$/.test(id)) return res.status(400).json({ ok: false, error: 'Abonnement invalide.' });
-  if (!isRituelVariant(variantId)) return res.status(400).json({ ok: false, error: 'Choix invalide.' });
+  if (!/^\d+$/.test(id)) return res.status(400).json(refusal('Abonnement invalide.'));
+  if (!isRituelVariant(variantId)) return res.status(400).json(refusal('Choix invalide.'));
   try {
     const result = await withLock(`sub:${id}`, async () => {
       const sub = await seal.getSubscription(id);
-      if (!owns(sub, req.customer)) return { status: 404, body: { ok: false, error: 'Abonnement introuvable.' } };
+      if (!owns(sub, req.customer)) return { status: 404, body: refusal('Abonnement introuvable.') };
       const r = await swapRituel(sub, variantId);
       const fresh = await seal.getSubscription(id);
       console.log('[kits/flavors] rituel', id, r);
@@ -171,9 +172,9 @@ router.post('/subscriptions/:id/rituel', async (req, res) => {
     });
     return res.status(result.status).json(result.body);
   } catch (e) {
-    if (e instanceof FormulaError) return res.status(400).json({ ok: false, error: e.message });
+    if (e instanceof FormulaError) return res.status(400).json(refusal(e.message));
     console.error('[kits/flavors] rituel', id, e.message, e.seal || '');
-    return res.status(502).json({ ok: false, error: "Le changement n'a pas pu être enregistré. Réessaie dans un instant, rien n'a été modifié." });
+    return res.status(502).json(sealFailure(e));
   }
 });
 
