@@ -43,12 +43,12 @@ function requireCustomer(req, res, next) {
   try {
     const raw = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
     const who = verifyCustomerToken(raw);
-    if (!who) return res.status(401).json({ ok: false, error: 'Session expirée, rechargez la page.' });
+    if (!who) return res.status(401).json({ ok: false, code: 'session', error: 'Session expirée, rechargez la page.' });
     req.customer = who;
     return next();
   } catch (e) {
     console.error('[kits/auth]', e.message);
-    return res.status(503).json({ ok: false, error: 'Service bientôt disponible.' });
+    return res.status(503).json({ ok: false, code: 'unavailable', error: 'Service bientôt disponible.' });
   }
 }
 

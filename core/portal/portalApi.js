@@ -11,6 +11,7 @@ const actions = require('./sealPortal');
 const ov = require('./overview');
 const rewards = require('../rewards/engine');
 const adresse = require('./adresse');
+const { sealFailure, refusal } = require('./errors');
 
 const router = express.Router();
 
@@ -21,7 +22,7 @@ router.use((req, res, next) => {
   const arr = (hits.get(req.ip) || []).filter((t) => now - t < 10 * 60 * 1000);
   arr.push(now);
   hits.set(req.ip, arr);
-  if (arr.length > 40) return res.status(429).json({ ok: false, error: 'Trop de requêtes, réessaie dans quelques minutes.' });
+  if (arr.length > 40) return res.status(429).json({ ok: false, code: 'rate_limited', error: 'Trop de requêtes, réessaie dans quelques minutes.' });
   return next();
 });
 router.use(requireCustomer);
@@ -110,7 +111,7 @@ router.get('/overview', async (req, res) => {
     return res.json({ ok: true, abonnements: out, fidelite });
   } catch (e) {
     console.error('[portal] overview', e.message, e.seal || '');
-    return res.status(502).json({ ok: false, error: 'Impossible de lire ton abonnement pour le moment.' });
+    return res.status(502).json({ ok: false, code: 'read_failed', error: 'Impossible de lire ton abonnement pour le moment.' });
   }
 });
 
@@ -118,20 +119,21 @@ router.get('/overview', async (req, res) => {
 function act(name, fn) {
   router.post(`/:id/${name}`, async (req, res) => {
     const id = String(req.params.id || '');
-    if (!/^\d+$/.test(id)) return res.status(400).json({ ok: false, error: 'Abonnement invalide.' });
+    if (!/^\d+$/.test(id)) return res.status(400).json(refusal('Abonnement invalide.'));
     try {
       const result = await withLock(`sub:${id}`, async () => {
         const sub = await seal.getSubscription(id);
-        if (!owns(sub, req.customer)) return { status: 404, body: { ok: false, error: 'Abonnement introuvable.' } };
+        if (!owns(sub, req.customer)) return { status: 404, body: refusal('Abonnement introuvable.') };
         const refus = await fn(sub, req.body || {});
-        if (refus) return { status: 400, body: { ok: false, error: refus } };
+        if (refus) return { status: 400, body: refusal(refus) };
         const fresh = await seal.getSubscription(id);
         return { status: 200, body: { ok: true, abonnement: view(fresh) } };
       });
       return res.status(result.status).json(result.body);
     } catch (e) {
       console.error(`[portal] ${name}`, id, e.message, e.seal || '');
-      return res.status(502).json({ ok: false, error: "Ça n'a pas pu être enregistré. Réessaie dans un instant, rien n'a changé." });
+      // Refus de Seal traduit en message clair (ex. 2e débit dans les 24 h) : jamais « réessaie » si ça ne peut pas marcher
+      return res.status(502).json(sealFailure(e));
     }
   });
 }
