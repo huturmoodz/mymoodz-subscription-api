@@ -46,7 +46,10 @@ const DEFAULT_CONFIG = {
   // du pack est un vrai colis : elle n'est jamais close sans expédition.
   // Vide tant que la variante n'existe pas : rien ne change. Clé = id de variante, boxes = boîtes par unité.
   // Exemple : { '55…': { boxes: 4, label: 'Pack Découverte ZÉRO 4 Saveurs (saveurs au choix)', sku: 'PACK-ZERO-CHOIX-12' } }
-  packs: {},
+  packs: {
+    // Produit « Pack Découverte ZÉRO 4 Saveurs » non listé (11942125666645), créé le 24/12/2026 : diffuseur seul chez MyLink.
+    '56513052508501': { boxes: 4, label: 'Pack Découverte ZÉRO 4 Saveurs (saveurs au choix)', sku: 'PACK-ZERO-CHOIX-12' },
+  },
   // Saveur utilisée si une ligne parent arrive sans composition (ex. upsell post-achat)
   // et qu'aucune autre ligne de la commande ne donne de composition de référence.
   defaultBoxVariantId: '55665971560789',
