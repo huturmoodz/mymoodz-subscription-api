@@ -15,6 +15,21 @@ Webhook Shopify `orders/create` et `orders/updated` → `POST /webhooks/shopify/
    même si elle est encore retenue. En cas de problème : reste en attente + tag `mmz-kit-erreur`.
 Idempotent (rejouable). Rejouer à la main : `POST /admin/kits/orders/:id/reprocess` avec l'en-tête `x-admin-key`.
 
+## Pack à composer (Pack Découverte ZÉRO, saveurs au choix) — `core/kits/orderFlow.js`
+Le pack « 1 de chaque » (`PACK-ZERO-MIX-12`) ne change pas : recette MyLink fixe, jamais touché par le serveur.
+Quand le client choisit ses saveurs, le thème ajoute au panier une **variante cachée** du pack (même prix,
+SKU `PACK-ZERO-CHOIX-12`), avec la composition `_moodz_compose` (4 boîtes par pack).
+- Recette MyLink de ce SKU = **le diffuseur seul** ; le serveur ajoute les boîtes choisies à 0 € (comme pour la Recharge).
+- La ligne du pack est un vrai colis : elle n'est **jamais** close sans expédition (seule la ligne Recharge l'est).
+- Verrou : attente `mmz-kit` posée avant l'ajout ; pack sans composition, composition fausse, boîtes en trop ou
+  ajout impossible → la commande reste retenue + tag `mmz-kit-erreur` (alerte). Jamais le diffuseur seul.
+- Une Recharge ajoutée après achat sans saveurs reprend les saveurs du pack.
+- Activer : mettre l'id de la variante dans `config.packs` (ou `KITS_CONFIG` : `{"packs":{"<id>":{"boxes":4,"sku":"PACK-ZERO-CHOIX-12"}}}`).
+  Vide par défaut : rien ne change tant que la variante n'existe pas.
+- Stock (`compositions.json`) : `PACK-ZERO-CHOIX-12` = diffuseur + 4 boîtes au choix (le plus limitant des deux).
+- MyLink regroupe le diffuseur et les boîtes ajoutées dans un seul colis (constaté sur MM#6229109 et MM#6228829,
+  ligne physique d'origine + boîtes ajoutées par le serveur = un seul suivi).
+
 ## Brique B — « Mes saveurs » (`core/kits/flavorsApi.js`)
 `GET /kits/subscriptions` et `POST /kits/subscriptions/:id/composition`, jeton client signé par le thème
 (section `mmz-mes-saveurs`). Remplace les boîtes dans l'abonnement Seal pour la prochaine livraison.

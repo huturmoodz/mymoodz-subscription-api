@@ -15,7 +15,7 @@
 // que ce qui manque. Il peut donc être rejoué sans risque (webhook reçu deux fois, reprise
 // après une panne, upsell post-achat ajouté plus tard…).
 
-const { config, isParentVariant, isBoxVariant, monthsOf, kitsLive } = require('./config');
+const { config, isParentVariant, isBoxVariant, monthsOf, kitsLive, isPackVariant, packBoxesOf } = require('./config');
 const { parseComposition, validateComposition, rescale, diff, describe, totalOf } = require('./composition');
 const shopify = require('./shopify');
 const { withLock } = require('./lock');
@@ -39,32 +39,39 @@ const qtyOf = (line) => Number(line.currentQuantity ?? line.quantity ?? 0);
  * Une commande est « concernée » si elle contient :
  *  - une ligne Recharge composée (propriété _moodz_compose posée par le composeur), ou
  *  - une ligne Recharge ET des boîtes (renouvellement Seal : les boîtes viennent du contrat), ou
- *  - des boîtes SANS ligne Recharge (anomalie : boîtes gratuites seules → bloquée).
+ *  - une ligne « pack à composer » (Pack Découverte ZÉRO, saveurs au choix : diffuseur + composition), ou
+ *  - des boîtes SANS ligne Recharge ni pack (anomalie : boîtes gratuites seules → bloquée).
  * Une Recharge ZÉRO Saveurs sans composition ni boîtes (achat hors composeur) est bloquée : elle ne
- * dirait pas quelles saveurs envoyer. L'ancien ZÉRO (pods-zero) n'est pas une « Recharge » ici : jamais touché.
+ * dirait pas quelles saveurs envoyer. Un pack à composer sans composition aussi : jamais le diffuseur seul.
+ * Le pack « 1 de chaque » (PACK-ZERO-MIX-12) n'est pas un pack à composer : jamais touché (recette MyLink fixe).
+ * L'ancien ZÉRO (pods-zero) n'est pas une « Recharge » ici : jamais touché.
  * @returns {{relevant:boolean, expected?:Map, target?:number, composed?:boolean, problems:string[]}}
  */
 function computeExpected(order) {
   const lines = order.lineItems?.nodes || [];
   const parents = lines.filter((l) => isParentVariant(variantOf(l)) && qtyOf(l) > 0);
+  const packs = lines.filter((l) => isPackVariant(variantOf(l)) && qtyOf(l) > 0);
   const composed = parents.filter((l) => attr(l, config.props.compose));
   const boxLines = lines.filter((l) => isBoxVariant(variantOf(l)) && qtyOf(l) > 0);
-  // Ligne Recharge retirée après coup (annulation d'article acceptée, édition) : quantité d'origine > quantité actuelle
-  const reduced = lines.some((l) => isParentVariant(variantOf(l)) && Number(l.quantity || 0) > qtyOf(l));
+  // Ligne Recharge ou pack à composer retirée après coup (annulation d'article acceptée, édition) :
+  // quantité d'origine > quantité actuelle
+  const reduced = lines.some((l) => (isParentVariant(variantOf(l)) || isPackVariant(variantOf(l)))
+    && Number(l.quantity || 0) > qtyOf(l));
 
-  if (!parents.length) {
+  if (!parents.length && !packs.length) {
     // La Recharge a été annulée/retirée : ses boîtes doivent partir avec elle
     if (boxLines.length && reduced) return { relevant: true, expected: new Map(), target: 0, composed: true, reduced, problems: [] };
     if (boxLines.length) return { relevant: true, expected: new Map(), target: 0, composed: false, problems: ['boites_sans_recharge'] };
     return { relevant: false, problems: [] };
   }
-  if (!composed.length && !boxLines.length) {
+  if (!packs.length && !composed.length && !boxLines.length) {
     return { relevant: true, expected: new Map(), target: 0, composed: false, problems: ['recharge_sans_saveurs'] };
   }
 
   const problems = [];
   const expected = new Map();
-  const target = parents.reduce((s, l) => s + monthsOf(variantOf(l)) * config.boxesPerMonth * qtyOf(l), 0);
+  let target = parents.reduce((s, l) => s + monthsOf(variantOf(l)) * config.boxesPerMonth * qtyOf(l), 0);
+  let packsComposed = 0;
   // Composition de référence (par mois) pour les lignes parent arrivées sans composition (upsell post-achat).
   let reference = null;
 
@@ -80,13 +87,36 @@ function computeExpected(order) {
     for (const [id, q] of check.map) expected.set(id, (expected.get(id) || 0) + q * qtyOf(line));
   }
 
+  // Packs à composer : la ligne du pack porte le diffuseur (vrai colis) et la composition de ses boîtes.
+  for (const line of packs) {
+    const perUnitTarget = packBoxesOf(variantOf(line));
+    target += perUnitTarget * qtyOf(line);
+    const raw = attr(line, config.props.compose);
+    if (!raw) {
+      problems.push(`${line.id}: pack_sans_saveurs`);
+      continue;
+    }
+    const check = validateComposition(parseComposition(raw), perUnitTarget);
+    if (!check.ok) {
+      problems.push(`${line.id}: ${check.reason}`);
+      continue;
+    }
+    packsComposed++;
+    if (!reference) reference = { map: check.map, total: perUnitTarget };
+    for (const [id, q] of check.map) expected.set(id, (expected.get(id) || 0) + q * qtyOf(line));
+  }
+  // Recharge sans composition à côté d'un pack invalide : rien à copier, on ne devine pas.
+  if (packs.length && !reference && parents.some((l) => !attr(l, config.props.compose)) && !boxLines.length) {
+    problems.push('recharge_sans_saveurs');
+  }
+
   for (const line of parents.filter((l) => !attr(l, config.props.compose))) {
     const lineTarget = monthsOf(variantOf(line)) * config.boxesPerMonth;
     const perUnit = reference ? rescale(reference.map, lineTarget) : new Map([[config.defaultBoxVariantId, lineTarget]]);
     for (const [id, q] of perUnit) expected.set(id, (expected.get(id) || 0) + q * qtyOf(line));
   }
 
-  return { relevant: true, expected, target, composed: composed.length > 0, reduced, problems };
+  return { relevant: true, expected, target, composed: composed.length > 0 || packsComposed > 0, reduced, problems };
 }
 
 function currentBoxes(order) {
@@ -229,11 +259,18 @@ async function processOrder(orderId, source = 'webhook') {
       // Verrou MyLink avant de modifier la commande (Flow l'a normalement déjà posé)
       await holdAll(order, 'MMZ-KIT ajout des boîtes de saveur en cours');
       const additions = [...decision.add.entries()].map(([variantId, quantity]) => ({ variantId, quantity }));
-      await shopify.addVariantsToOrder(
-        orderId,
-        additions,
-        `Boîtes ajoutées automatiquement (${source}) : ${describe(decision.add)}`
-      );
+      try {
+        await shopify.addVariantsToOrder(
+          orderId,
+          additions,
+          `Boîtes ajoutées automatiquement (${source}) : ${describe(decision.add)}`
+        );
+      } catch (e) {
+        // L'attente posée juste avant reste : rien ne part chez MyLink (jamais un diffuseur sans ses boîtes).
+        // Le tag d'erreur déclenche l'alerte e-mail ; le webhook suivant (tag ajouté) retente l'ajout.
+        const fresh = await shopify.getOrder(orderId).catch(() => null);
+        return block(fresh || order, orderId, `ajout_des_boites_impossible : ${e.message}`);
+      }
     }
 
     // Commande complète : on libère MyLink (sauf commande de test : son attente est posée AVANT de lever
