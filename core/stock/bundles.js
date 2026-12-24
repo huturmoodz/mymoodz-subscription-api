@@ -13,7 +13,11 @@ function load() {
   return raw;
 }
 
-/** { SKU parent: { type: 'fixed', parts: [{sku, qty}] } | { type: 'pool', pool: [sku], qty } } */
+/**
+ * { SKU parent: { type: 'fixed', parts: [{sku, qty}] } | { type: 'pool', pool: [sku], qty }
+ *             | { type: 'mixed', parts: [{sku, qty}], pool: [sku], qty } }
+ * « mixed » = pack à composer : des composants fixes (le diffuseur) + N boîtes au choix.
+ */
 function buildBundles() {
   const out = {};
   for (const [sku, def] of Object.entries(load().produits)) {
@@ -21,7 +25,12 @@ function buildBundles() {
     if (Array.isArray(def.au_choix_parmi)) {
       const n = Number(def.nombre_de_boites);
       if (!def.au_choix_parmi.length || !Number.isInteger(n) || n <= 0) throw new Error(`compositions.json : ${sku} mal décrit`);
-      out[sku] = { type: 'pool', pool: def.au_choix_parmi.map(String), qty: n };
+      const fixed = Object.entries(def).filter(([k]) => k !== 'au_choix_parmi' && k !== 'nombre_de_boites')
+        .map(([c, q]) => ({ sku: c, qty: Number(q) }));
+      if (fixed.some((p) => !Number.isInteger(p.qty) || p.qty <= 0)) throw new Error(`compositions.json : ${sku} mal décrit`);
+      out[sku] = fixed.length
+        ? { type: 'mixed', parts: fixed, pool: def.au_choix_parmi.map(String), qty: n }
+        : { type: 'pool', pool: def.au_choix_parmi.map(String), qty: n };
       continue;
     }
     const parts = Object.entries(def).map(([c, q]) => ({ sku: c, qty: Number(q) }));

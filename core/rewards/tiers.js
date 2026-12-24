@@ -44,8 +44,8 @@ function mylinkSkus() {
   const bundles = buildBundles();
   for (const [sku, b] of Object.entries(bundles)) {
     set.add(sku);
-    if (b.type === 'pool') b.pool.forEach((c) => set.add(c));
-    else b.parts.forEach((p) => set.add(p.sku));
+    (b.pool || []).forEach((c) => set.add(c));
+    (b.parts || []).forEach((p) => set.add(p.sku));
   }
   for (const [comp, shopSku] of Object.entries(componentSources())) { set.add(comp); set.add(shopSku); }
   return set;

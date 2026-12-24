@@ -41,20 +41,27 @@ const META_REFRESH_MS = 6 * 3600 * 1000;   // réécrit au moins toutes les 6 h 
 /** Calcul pur : stock cible par SKU parent. null = un composant est inconnu → on ne touche pas. */
 function computeTargets(bundles, stockByComponent) {
   const out = {};
-  for (const [sku, b] of Object.entries(bundles)) {
-    if (b.type === 'pool') {
-      const vals = b.pool.map((c) => stockByComponent[c]);
-      out[sku] = vals.some((v) => v === undefined || v === null)
-        ? null : Math.max(0, Math.floor(vals.reduce((s, v) => s + Math.max(0, v), 0) / b.qty));
-    } else {
-      let min = Infinity, unknown = false;
-      for (const p of b.parts) {
-        const v = stockByComponent[p.sku];
-        if (v === undefined || v === null) { unknown = true; break; }
-        min = Math.min(min, Math.floor(Math.max(0, v) / p.qty));
-      }
-      out[sku] = unknown ? null : Math.max(0, min === Infinity ? 0 : min);
+  const poolTarget = (b) => {
+    const vals = b.pool.map((c) => stockByComponent[c]);
+    return vals.some((v) => v === undefined || v === null)
+      ? null : Math.max(0, Math.floor(vals.reduce((s, v) => s + Math.max(0, v), 0) / b.qty));
+  };
+  const fixedTarget = (parts) => {
+    let min = Infinity;
+    for (const p of parts) {
+      const v = stockByComponent[p.sku];
+      if (v === undefined || v === null) return null;
+      min = Math.min(min, Math.floor(Math.max(0, v) / p.qty));
     }
+    return Math.max(0, min === Infinity ? 0 : min);
+  };
+  for (const [sku, b] of Object.entries(bundles)) {
+    if (b.type === 'pool') out[sku] = poolTarget(b);
+    else if (b.type === 'mixed') {
+      // Pack à composer : autant que le composant fixe (diffuseur) ET les boîtes (toutes saveurs) le permettent
+      const f = fixedTarget(b.parts), p = poolTarget(b);
+      out[sku] = f === null || p === null ? null : Math.min(f, p);
+    } else out[sku] = fixedTarget(b.parts);
   }
   return out;
 }
@@ -76,6 +83,7 @@ function pickMaster(variants, masters) {
  *  - ligne d'une fiche maître : ignorée (déjà retirée du stock maître par Shopify) ;
  *  - ligne d'un pack ou d'une recharge fixe : décomposée (pack 1 mois = 1 boîte de chaque + 1 diffuseur) ;
  *  - ligne d'une recharge à composer (REC-ZERO) : ignorée (ses boîtes ont leurs propres lignes maîtres) ;
+ *  - ligne d'un pack à composer : seulement ses composants fixes (le diffuseur), ses boîtes ont leurs lignes ;
  *  - ligne miroir (SKU d'un composant sur une autre fiche) : 1 pour 1.
  */
 function pendingDemand(orders, { bundles, masterVariantIds, componentOfSku }) {
@@ -88,7 +96,7 @@ function pendingDemand(orders, { bundles, masterVariantIds, componentOfSku }) {
       if (l.variant?.id && masterVariantIds.has(l.variant.id)) continue;
       const b = bundles[l.sku];
       if (b) {
-        if (b.type === 'fixed') b.parts.forEach((p) => add(p.sku, p.qty * n));
+        if (b.type === 'fixed' || b.type === 'mixed') b.parts.forEach((p) => add(p.sku, p.qty * n));
         continue;
       }
       const c = componentOfSku[l.sku];
@@ -216,7 +224,7 @@ async function run({ write = mode() === 'live' } = {}) {
   const loc = await locationId();
 
   const comps = new Set();
-  Object.values(bundles).forEach((b) => (b.type === 'pool' ? b.pool : b.parts.map((p) => p.sku)).forEach((c) => comps.add(c)));
+  Object.values(bundles).forEach((b) => [...(b.pool || []), ...(b.parts || []).map((p) => p.sku)].forEach((c) => comps.add(c)));
   const compSku = (c) => sources[c] || c;
   const componentOfSku = {};
   for (const c of comps) componentOfSku[compSku(c)] = c;

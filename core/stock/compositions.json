@@ -8,7 +8,8 @@
     "Boîtes au choix (recharge à composer) : { \"au_choix_parmi\": [composants], \"nombre_de_boites\": N } -> stock = total des boîtes / N ; le composeur grise lui-même chaque saveur à son propre stock.",
     "« produits_maitres » : produits Shopify (handles) dont la fiche porte le VRAI stock d'un composant, celui que MyLink met à jour (Boîte ZÉRO, Boîte RITUEL, diffuseur).",
     "Depuis le 25/11/2026, le SKU d'une boîte (BTE-…) n'existe que sur sa fiche maître : la recharge « 1 semaine » (SEM-…) et la boîte cadeau fidélité (CAD-…) ont leur propre SKU, déclaré ici comme un pack d'1 boîte. Une fiche qui reprendrait le SKU d'un composant serait traitée en miroir (stock recopié, jamais compté à part).",
-    "« composants_dans_shopify » : uniquement si un composant MyLink a un autre SKU dans Shopify (vide depuis l'unification des SKU du 19/11/2026)."
+    "« composants_dans_shopify » : uniquement si un composant MyLink a un autre SKU dans Shopify (vide depuis l'unification des SKU du 19/11/2026).",
+    "Pack à composer (composants fixes + boîtes au choix, ex. PACK-ZERO-CHOIX-12) : { \"DIFF-RECH\": 1, \"au_choix_parmi\": [...], \"nombre_de_boites\": 4 } -> stock = le plus petit entre le diffuseur et (total des boîtes / 4). Recette MyLink de ce SKU = le diffuseur SEUL : les boîtes choisies sont ajoutées à 0 € par le serveur, chacune sur sa propre ligne. Tant que la variante n'existe pas dans Shopify, la ligne est ignorée."
   ],
   "composants_dans_shopify": {},
   "produits_maitres": [
@@ -46,6 +47,16 @@
       "BTE-ZERO-PAS-03": 2,
       "BTE-ZERO-FRA-03": 2,
       "DIFF-RECH": 1
+    },
+    "PACK-ZERO-CHOIX-12": {
+      "DIFF-RECH": 1,
+      "au_choix_parmi": [
+        "BTE-ZERO-MEN-03",
+        "BTE-ZERO-CIT-03",
+        "BTE-ZERO-PAS-03",
+        "BTE-ZERO-FRA-03"
+      ],
+      "nombre_de_boites": 4
     },
     "REC-ZERO-1M": {
       "au_choix_parmi": [
