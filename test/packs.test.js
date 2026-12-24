@@ -287,7 +287,7 @@ test('commande de test (_mmz_test=1) : diffuseur et boîtes gardent l\'attente �
   assert.deepEqual(holdsOn('foBoxes'), ['mmz-test']);
 });
 
-test('calcul pur : sans pack configuré, une commande de recharge donne exactement le même résultat', () => {
+test('calcul pur : avec un pack configuré, une commande de recharge seule donne exactement le même résultat', () => {
   const o = order([line(M1, 2, `${MEN}:4`)]);
   const ctx = computeExpected(o);
   assert.equal(ctx.target, 8);
@@ -322,4 +322,20 @@ test('stock : une vente de pack à composer pas encore expédiée retient 1 diff
   const d = pendingDemand(orders, { bundles: b, masterVariantIds: new Set(), componentOfSku: {} });
   assert.equal(d['DIFF-RECH'], 3, '2 packs à composer + 1 pack 1 de chaque');
   assert.equal(d['BTE-ZERO-CIT-03'], 1, 'seulement la boîte du pack 1 de chaque');
+});
+
+test('rattrapage après panne : un pack à composer sans tag mmz-kit-ok n\'est jamais envoyé à MyLink (même attente levée)', () => {
+  const delayGuard = require('../core/kits/delayGuard');
+  const now = Date.now();
+  const o = order([line(PACK, 1)]);                       // pack sans composition, serveur en panne : boîtes jamais ajoutées
+  o.createdAt = new Date(now - 40 * 60000).toISOString();  // Flow a levé son attente à 15 min
+  o.displayFinancialStatus = 'PAID';
+  o.fulfillmentOrders.nodes[0].requestStatus = 'UNSUBMITTED';
+  assert.deepEqual(delayGuard.toRequest(o, now, 15), [], 'le diffuseur ne part pas seul');
+  o.tags = ['mmz-kit-ok'];                                 // boîtes ajoutées par le serveur
+  assert.deepEqual(delayGuard.toRequest(o, now, 15).map((f) => f.id), ['foPack']);
+  const r = order([line(M1, 1, `${MEN}:4`)]);              // recharge : inchangé
+  r.createdAt = o.createdAt; r.displayFinancialStatus = 'PAID';
+  r.fulfillmentOrders.nodes[0].requestStatus = 'UNSUBMITTED';
+  assert.deepEqual(delayGuard.toRequest(r, now, 15).map((f) => f.id), ['foPack'], 'les autres commandes partent comme avant');
 });

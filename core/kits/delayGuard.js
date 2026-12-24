@@ -19,7 +19,7 @@
 // Ne fait rien si DELAY_GUARD_MINUTES vaut 0 ou est absente (défaut).
 
 const shopify = require('./shopify');
-const { isParentVariant } = require('./config');
+const { isParentVariant, isPackVariant, config } = require('./config');
 const { withLock } = require('./lock');
 
 const HANDLE = 'mmz-delai';
@@ -72,10 +72,17 @@ function toRelease(order, now = Date.now(), win = minutes()) {
 // commande annulée ou remboursée, jamais une demande encore en attente (test, kit bloqué, fraude…).
 const REFUNDED = new Set(['REFUNDED', 'PARTIALLY_REFUNDED', 'VOIDED']);
 
+// Pack à composer (diffuseur seul dans la recette MyLink) : jamais envoyé avant que ses boîtes soient
+// ajoutées (tag mmz-kit-ok), même si une attente a été levée entre-temps (Flow, serveur en panne puis rattrapage).
+const packNotReady = (order) => (order.lineItems?.nodes || []).some((l) =>
+  isPackVariant(shopify.legacyId(l.variant?.id)) && Number(l.currentQuantity ?? l.quantity ?? 0) > 0)
+  && !(order.tags || []).includes(config.tags.ok);
+
 /** Demandes à envoyer au logisticien maintenant (calcul pur). */
 function toRequest(order, now = Date.now(), win = minutes()) {
   if (!win || !order || order.cancelledAt || !order.createdAt) return [];
   if (REFUNDED.has(String(order.displayFinancialStatus || ''))) return [];
+  if (packNotReady(order)) return [];
   const age = ageOf(order, now);
   if (age < win * 60000 || age > 24 * 3600 * 1000) return [];
   return fos(order).filter((fo) => fo.status === 'OPEN' && fo.requestStatus === 'UNSUBMITTED' && atLogistician(fo)
