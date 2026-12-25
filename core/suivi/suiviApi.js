@@ -3,12 +3,25 @@
 //  - GET  /kits/suivi/numero/:numero      → transporteur + lien, à partir du seul numéro de suivi
 //  - POST /kits/suivi/commande {commande, email} → commande Shopify (le n° ET l'e-mail d'achat doivent
 //    correspondre), ses envois et leur transporteur.
-// Les étapes de livraison elles-mêmes sont affichées par le widget 17TRACK dans la page, avec le code
-// transporteur renvoyé ici. Rien de personnel n'est renvoyé (ni adresse, ni nom, ni contenu).
+// Les étapes de livraison sont affichées par le widget 17TRACK dans la page, avec le code transporteur renvoyé
+// ici. Chronopost : ses étapes en français sont renvoyées ici (etapes), et la page les affiche à la place du
+// widget, qui ne les donne qu'en anglais. Rien de personnel n'est renvoyé (ni adresse du client, ni nom, ni
+// contenu) ; le point relais Chronopost (adresse d'un commerce) seulement après vérification de l'e-mail.
 
 const express = require('express');
 const shopify = require('../kits/shopify');
 const { transporteurDe, normaliserNumero } = require('./transporteurs');
+const { etapesChronopost } = require('./chronopost');
+
+const CHRONOPOST = 100273;
+
+/** Ajoute à un envoi Chronopost ses étapes en français (le point relais seulement si l'identité est vérifiée). */
+async function enFrancais(envoi, { avecPoint = false } = {}) {
+  if (!envoi || envoi.code17 !== CHRONOPOST) return envoi;
+  const fr = await etapesChronopost(envoi.numero);
+  if (!fr) return envoi;
+  return { ...envoi, etapes: fr.etapes, ...(avecPoint && fr.point ? { point: fr.point } : {}) };
+}
 
 const router = express.Router();
 
@@ -65,25 +78,28 @@ async function trouverCommande(commande, email) {
   const chiffres = String(commande || '').replace(/\D/g, '');
   const mail = String(email || '').trim().toLowerCase();
   if (chiffres.length < 3 || chiffres.length > 15 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return null;
-  const nom = `#${chiffres}`;
-  const data = await shopify.graphql(ORDER_QUERY, { q: `name:${nom}` });
-  const o = (data?.orders?.nodes || []).find((x) => x.name === nom);
+  // Depuis décembre 2026 les commandes s'appellent « MM#6229119 » : Shopify les retrouve avec « name:#6229119 »,
+  // et on compare les chiffres seuls (jamais une commande voisine comme #62291190).
+  const data = await shopify.graphql(ORDER_QUERY, { q: `name:#${chiffres}` });
+  const o = (data?.orders?.nodes || []).find((x) => String(x.name || '').replace(/\D/g, '') === chiffres);
   if (!o) return null;
   const emails = [o.email, o.customer?.defaultEmailAddress?.emailAddress].map((e) => String(e || '').trim().toLowerCase());
   return emails.includes(mail) ? o : null;
 }
 
-router.get('/numero/:numero', limite('numero', 40), (req, res) => {
+router.get('/numero/:numero', limite('numero', 40), async (req, res) => {
   const numero = normaliserNumero(req.params.numero);
   if (!numero) return res.status(400).json({ ok: false, error: 'numero_invalide' });
-  return res.json({ ok: true, envoi: transporteurDe('', numero) });
+  return res.json({ ok: true, envoi: await enFrancais(transporteurDe('', numero)) });
 });
 
 router.post('/commande', limite('commande', 12), async (req, res) => {
   try {
     const o = await trouverCommande(req.body?.commande, req.body?.email);
     if (!o) return res.status(404).json({ ok: false, error: 'introuvable' });
-    return res.json({ ok: true, ...vueCommande(o) });
+    const vue = vueCommande(o);
+    vue.envois = await Promise.all(vue.envois.map((e) => enFrancais(e, { avecPoint: true })));
+    return res.json({ ok: true, ...vue });
   } catch (e) {
     console.error('[suivi] commande', e.message);
     return res.status(502).json({ ok: false, error: 'indisponible' });
@@ -93,3 +109,4 @@ router.post('/commande', limite('commande', 12), async (req, res) => {
 module.exports = router;
 module.exports.vueCommande = vueCommande;
 module.exports.trouverCommande = trouverCommande;
+module.exports.enFrancais = enFrancais;

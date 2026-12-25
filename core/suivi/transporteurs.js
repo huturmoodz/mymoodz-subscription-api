@@ -15,7 +15,8 @@ const TRANSPORTEURS = [
     lien: (n) => `https://www.chronopost.fr/tracking-no-cms/suivi-page?listeNumerosLT=${enc(n)}` },
   { id: 'mondialrelay', nom: 'Mondial Relay', code17: 100304, motif: /mondial ?relay/i,
     lien: (n) => `https://www.mondialrelay.fr/suivi-de-colis/?numeroExpedition=${enc(n)}` },
-  { id: 'gofo', nom: 'GOFO', code17: 191150, motif: /gofo/i, lien: null },
+  { id: 'gofo', nom: 'GOFO', code17: 191150, motif: /gofo/i,
+    lien: (n) => `https://www.gofo.com/fr/tracking-results/?id=${enc(n)}` },
   { id: 'colisprive', nom: 'Colis Privé', code17: 100027, motif: /colis ?priv/i,
     lien: (n) => `https://www.colisprive.com/moncolis/pages/detailColis.aspx?numColis=${enc(n)}` },
   { id: 'dpd', nom: 'DPD', code17: 100072, motif: /\bdpd\b/i, lien: (n) => `https://trace.dpd.fr/fr/trace/${enc(n)}` },
@@ -30,6 +31,13 @@ const FORMES_LAPOSTE = [
   /^\d[A-Z]\d{11}$/,          // 8J02327047157, 6A…, 1L… (Colissimo, lettre suivie)
   /^87\d{12}[0-9A-Z]$/,       // 870015112277010, 87001511227699R (envois suivis)
   /^[A-Z]{2}\d{9}FR$/,        // international / recommandé
+];
+
+// Formes des numéros MyLink (relevées le 25/12/2026 sur les colis expédiés depuis le 21/12). Sans elles,
+// la recherche par numéro seul laissait le widget deviner, et il ne reconnaît pas Chronopost (« Introuvable »).
+const FORMES = [
+  { id: 'chronopost', re: /^X[A-Z]\d{9}[A-Z]{2}$/ },   // XR769584265TS (Chronopost relais)
+  { id: 'gofo', re: /^GF[A-Z]{2}\d{14}$/ },             // GFFR26358174524432
 ];
 
 /** Numéro de suivi nettoyé : majuscules, sans espaces ni tirets. Vide s'il n'a pas une forme plausible. */
@@ -49,6 +57,10 @@ const lien17 = (n) => `https://t.17track.net/fr#nums=${enc(n)}`;
 function transporteurDe(societe, numero, url) {
   let t = societe ? TRANSPORTEURS.find((x) => x.motif.test(societe)) : null;
   if (!t && FORMES_LAPOSTE.some((re) => re.test(numero))) t = TRANSPORTEURS[0];
+  if (!t) {
+    const f = FORMES.find((x) => x.re.test(numero));
+    if (f) t = TRANSPORTEURS.find((x) => x.id === f.id);
+  }
   const lienShopify = /^https:\/\//.test(String(url || '')) ? String(url) : '';
   return {
     transporteur: t ? t.nom : (societe || ''),

@@ -35,7 +35,7 @@ test('transporteur : numéros La Poste reconnus sans Shopify (dont les « 870…
 
 test('transporteur : GOFO, Chronopost, Mondial Relay ; inconnu = le widget devine', () => {
   assert.equal(transporteurDe('GOFO Express', 'GF123456789').code17, 191150);
-  assert.match(transporteurDe('GOFO Express', 'GF123456789').lien, /17track/); // pas de lien GOFO connu → page 17TRACK
+  assert.equal(transporteurDe('GOFO Express', 'GF123456789').lien, 'https://www.gofo.com/fr/tracking-results/?id=GF123456789'); // page de suivi GOFO en français
   assert.equal(transporteurDe('Chronopost', 'XY123456789JF').code17, 100273);
   assert.equal(transporteurDe('Mondial Relay', '12345678').code17, 100304);
   const inconnu = transporteurDe('', 'ABC12345678');
