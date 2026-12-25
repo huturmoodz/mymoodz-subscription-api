@@ -21,6 +21,7 @@
 const shopify = require('./shopify');
 const { isParentVariant, isPackVariant, config } = require('./config');
 const { withLock } = require('./lock');
+const unpaidAddons = require('./unpaidAddons');
 
 const HANDLE = 'mmz-delai';
 const MARK = 'MMZ-DELAI-15';
@@ -69,8 +70,21 @@ function toRelease(order, now = Date.now(), win = minutes()) {
 // Après la levée (par ce serveur ou par Flow), Shopify n'envoie pas tout seul la demande au logisticien :
 // la demande reste « non traitée » (constaté le 21/12 sur MM#6228699). On l'envoie nous-mêmes.
 // Jamais une demande dont MyLink a accepté l'annulation (requestStatus CANCELLATION_ACCEPTED), jamais une
-// commande annulée ou remboursée, jamais une demande encore en attente (test, kit bloqué, fraude…).
+// commande annulée ou remboursée, jamais une commande partiellement payée, jamais une demande encore en attente
+// (test, kit bloqué, fraude…).
 const REFUNDED = new Set(['REFUNDED', 'PARTIALLY_REFUNDED', 'VOIDED']);
+const DAY = 24 * 3600 * 1000;
+
+// Article non payé : jamais envoyé à MyLink (règle d'Hugo, 24/12/2026). Une offre après achat dont le paiement a
+// échoué rend la commande « Partiellement payée » (MM#6228889, MM#6229009). La commande attend alors :
+//  - Aftersell retire l'article impayé au bout de 65 min (son réglage), ou le client paie : elle part aussitôt ;
+//  - toujours impayée au bout de 24 h : le serveur retire l'ajout (unpaidAddons), puis le reste part.
+// Le tag PAY_TAG marque les commandes retenues ici, pour les retrouver même après 24 h.
+const PAY_TAG = 'mmz-attente-paiement';
+const CHECK_TAG = 'mmz-paiement-a-verifier';   // impayée à 24 h sans ajout qu'on sait retirer : à voir à la main
+const unpaid = (order) => String(order?.displayFinancialStatus || '') === 'PARTIALLY_PAID';
+const pause = { ms: 3000 };
+const wait = () => (pause.ms ? new Promise((r) => setTimeout(r, pause.ms)) : Promise.resolve());
 
 // Pack à composer (diffuseur seul dans la recette MyLink) : jamais envoyé avant que ses boîtes soient
 // ajoutées (tag mmz-kit-ok), même si une attente a été levée entre-temps (Flow, serveur en panne puis rattrapage).
@@ -78,24 +92,91 @@ const packNotReady = (order) => (order.lineItems?.nodes || []).some((l) =>
   isPackVariant(shopify.legacyId(l.variant?.id)) && Number(l.currentQuantity ?? l.quantity ?? 0) > 0)
   && !(order.tags || []).includes(config.tags.ok);
 
-/** Demandes à envoyer au logisticien maintenant (calcul pur). */
-function toRequest(order, now = Date.now(), win = minutes()) {
+/**
+ * Demandes à envoyer au logisticien maintenant (calcul pur).
+ * anyAge : seulement pour une commande que ce serveur a lui-même retenue pour paiement (elle peut avoir plus de 24 h).
+ */
+function toRequest(order, now = Date.now(), win = minutes(), { anyAge = false } = {}) {
   if (!win || !order || order.cancelledAt || !order.createdAt) return [];
   if (REFUNDED.has(String(order.displayFinancialStatus || ''))) return [];
+  if (unpaid(order)) return [];
   if (packNotReady(order)) return [];
   const age = ageOf(order, now);
-  if (age < win * 60000 || age > 24 * 3600 * 1000) return [];
+  if (age < win * 60000 || (!anyAge && age > DAY)) return [];
   return fos(order).filter((fo) => fo.status === 'OPEN' && fo.requestStatus === 'UNSUBMITTED' && atLogistician(fo)
     && !(fo.fulfillmentHolds || []).length
     && (fo.lineItems?.nodes || []).some((l) => Number(l.remainingQuantity) > 0 && l.requiresShipping !== false));
 }
 
+/** Commande qui partirait chez MyLink maintenant si elle était payée en entier (calcul pur). */
+function waitsForPayment(order, now = Date.now(), win = minutes(), opts = {}) {
+  return unpaid(order) && toRequest({ ...order, displayFinancialStatus: 'PAID' }, now, win, opts).length > 0;
+}
+
 /** Envoie au logisticien les demandes libérées d'une commande déjà lue. Retourne le nombre de demandes envoyées. */
-async function requestDue(order, now = Date.now()) {
-  const list = toRequest(order, now);
+async function requestDue(order, now = Date.now(), opts = {}) {
+  if (waitsForPayment(order, now, minutes(), opts)) {
+    if (!(order.tags || []).includes(PAY_TAG)) {
+      await shopify.addTags(order.id, [PAY_TAG]);
+      console.log('[paiement]', order.name, 'article non payé : la commande attend le paiement avant MyLink');
+    }
+    return 0;
+  }
+  const list = toRequest(order, now, minutes(), opts);
   for (const fo of list) await shopify.submitFulfillmentRequest(fo.id);
   if (list.length) console.log('[délai]', order.name, `${list.length} demande(s) envoyée(s) au logisticien`);
   return list.length;
+}
+
+/**
+ * Commande retenue pour paiement (tag PAY_TAG), à tout âge : payée → elle part ; toujours impayée au bout de
+ * 24 h → l'ajout après achat est retiré, puis le reste part. Ne touche à rien de ce qu'il n'a pas retenu lui-même.
+ */
+async function settlePayment(orderId, now = Date.now()) {
+  let order = await shopify.getOrder(orderId);
+  let retire = false;
+  if (!order || order.cancelledAt) return { skipped: true };
+  if (unpaid(order)) {
+    // Retenue aussi pour une autre raison (attente posée à la main, demande annulée, 71 Quai…) : rien.
+    if (!waitsForPayment(order, now, minutes(), { anyAge: true })) return { skipped: true };
+    if (ageOf(order, now) < DAY) return { attente: true };
+    const r = await unpaidAddons.removeUnpaidAddons(order.id);
+    if (!r.removed) {
+      if (!(order.tags || []).includes(CHECK_TAG)) {
+        await shopify.addTags(order.id, [CHECK_TAG]);
+        console.error('[paiement]', order.name, 'impayée depuis 24 h, ajout non retiré automatiquement :', r.reason);
+      }
+      return { aVerifier: r.reason };
+    }
+    console.log('[paiement]', order.name, 'ajout non payé retiré au bout de 24 h :', r.lines.join(', '));
+    retire = true;
+    await wait();
+    order = await shopify.getOrder(orderId);
+    if (!order || unpaid(order)) return { attente: true, retire };
+  }
+  return { envoyees: await requestDue(order, now, { anyAge: true }), retire };
+}
+
+/** Balayage des commandes retenues pour paiement (7 derniers jours, pas encore expédiées). */
+async function sweepPayments(now = Date.now()) {
+  const since = new Date(now - 7 * DAY).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const data = await shopify.graphql(
+    `query Paiement($q: String!) { orders(first: 25, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { id } } }`,
+    { q: `tag:'${PAY_TAG}' status:open fulfillment_status:unshipped created_at:>='${since}'` }   // date entre guillemets : sinon Shopify ignore l'heure
+  );
+  let envoyees = 0;
+  let retraits = 0;
+  for (const { id } of data?.orders?.nodes || []) {
+    try {
+      await withLock(`order:${shopify.legacyId(id)}`, async () => {
+        const r = await settlePayment(id, now);
+        envoyees += r.envoyees || 0;
+        if (r.retire) retraits += 1;
+      });
+    } catch (e) { console.error('[paiement] balayage', id, e.message); }
+  }
+  if (envoyees || retraits) console.log('[paiement] balayage :', retraits, 'ajout(s) retiré(s),', envoyees, 'demande(s) envoyée(s) au logisticien');
+  return { envoyees, retraits };
 }
 
 /** Retient les demandes concernées d'une commande déjà lue. Retourne le nombre de demandes retenues. */
@@ -172,7 +253,12 @@ async function sweep(now = Date.now()) {
     } catch (e) { console.error('[délai] balayage', id, e.message); }
   }
   if (liberees || envoyees) console.log('[délai] balayage :', liberees, 'libérée(s),', envoyees, 'envoyée(s) au logisticien');
-  return { liberees, envoyees };
+  let paiements = {};
+  try { paiements = await sweepPayments(now); } catch (e) { console.error('[paiement] balayage', e.message); }
+  return { liberees, envoyees, paiements };
 }
 
-module.exports = { guardOrder, protect, releaseDue, requestDue, sweep, toHold, toRelease, toRequest, isDelayHold, minutes, HANDLE, MARK };
+module.exports = {
+  guardOrder, protect, releaseDue, requestDue, sweep, settlePayment, sweepPayments,
+  toHold, toRelease, toRequest, waitsForPayment, isDelayHold, minutes, HANDLE, MARK, PAY_TAG, CHECK_TAG, _pause: pause,
+};
