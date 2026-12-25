@@ -23,6 +23,18 @@
 //   live : écrit le stock des fiches suivies en stock, et le stock par saveur lu par le composeur
 //          (métachamp boutique mymoodz.stock_boites).
 // Fiche non suivie en stock : jamais modifiée (signalée dans le rapport : à activer en même temps que la synchro).
+//
+// Entrepôt géré par MyLink (25/12/2026) : l'entrepôt de MyLink est un « service d'expédition » qui gère
+// lui-même son stock. Shopify refuse qu'une autre appli y écrive une quantité (testé : « emplacement
+// introuvable »). Pour une fiche rangée là, on ne touche donc pas au nombre : on règle seulement
+// « continuer à vendre en rupture » (politique de stock) :
+//   - quelque chose à vendre (cible > 0) et le nombre affiché par MyLink est à 0 ou moins → CONTINUE
+//     (sinon Shopify bloquerait un pack pourtant réalisable : MyLink n'écrit pas le stock des kits) ;
+//   - cible à 0 (un composant obligatoire manque) → DENY : la fiche passe en rupture ;
+//   - MyLink affiche lui-même un nombre positif (fiche liée à un seul article : boîte, diffuseur) → DENY :
+//     Shopify suit ce nombre et bloque à 0.
+// Fiche rangée dans un entrepôt qu'on gère (ex. la recharge ZÉRO à l'adresse d'origine) : on écrit le
+// nombre calculé et on règle DENY, la fiche se bloque seule à 0.
 
 const crypto = require('crypto');
 const shopify = require('../kits/shopify');
@@ -106,13 +118,35 @@ function pendingDemand(orders, { bundles, masterVariantIds, componentOfSku }) {
   return out;
 }
 
-async function locationId() {
-  if (process.env.STOCK_LOCATION_ID) return shopify.gid('Location', process.env.STOCK_LOCATION_ID);
-  const d = await shopify.graphql(`{ locations(first: 10, includeInactive: false) { nodes { id name } } }`);
+/**
+ * Entrepôt de MyLink : STOCK_LOCATION_ID s'il est donné, sinon celui qui s'appelle « MyLink », sinon le seul
+ * service d'expédition. Jamais « le premier venu » : on écrirait dans le mauvais entrepôt.
+ * Renvoie aussi s'il s'agit d'un service d'expédition (stock géré par MyLink, quantité non modifiable).
+ */
+async function locationInfo() {
+  const d = await shopify.graphql(`{ locations(first: 20, includeInactive: false, includeLegacy: true) { nodes { id name isFulfillmentService } } }`);
   const nodes = d.locations?.nodes || [];
-  const ml = nodes.find((n) => /mylink/i.test(n.name)) || nodes[0];
-  if (!ml) throw new Error('Aucun entrepôt Shopify actif');
-  return ml.id;
+  let ml;
+  if (process.env.STOCK_LOCATION_ID) {
+    const id = shopify.gid('Location', process.env.STOCK_LOCATION_ID);
+    ml = nodes.find((n) => n.id === id) || { id, inconnu: true };
+  } else {
+    const fs = nodes.filter((n) => n.isFulfillmentService);
+    ml = nodes.find((n) => /mylink/i.test(n.name)) || (fs.length === 1 ? fs[0] : null);
+  }
+  if (!ml) throw new Error('Entrepôt MyLink introuvable : régler STOCK_LOCATION_ID');
+  const geree = {};
+  nodes.forEach((n) => { geree[n.id] = !!n.isFulfillmentService; });
+  if (ml.inconnu) geree[ml.id] = true;   // absent de la liste : on suppose géré par MyLink (on n'y écrit pas de nombre)
+  return { loc: ml.id, geree };
+}
+
+/** Droits de l'appli : write_inventory pour écrire un nombre, write_products pour la politique de stock. */
+async function appScopes() {
+  try {
+    const d = await shopify.graphql('{ currentAppInstallation { accessScopes { handle } } }');
+    return new Set((d.currentAppInstallation?.accessScopes || []).map((s) => s.handle));
+  } catch (e) { return null; }
 }
 
 /** Fiches Shopify par SKU (un même SKU peut être porté par plusieurs produits), avec leur stock dans l'entrepôt. */
@@ -128,8 +162,9 @@ async function variantsBySkus(skus, loc) {
         `query V($q: String!, $after: String, $loc: ID!) {
           productVariants(first: 100, query: $q, after: $after) {
             pageInfo { hasNextPage endCursor }
-            nodes { id sku product { handle status }
-              inventoryItem { id tracked inventoryLevel(locationId: $loc) { quantities(names: ["available"]) { quantity } } } }
+            nodes { id sku inventoryPolicy product { id handle status }
+              inventoryItem { id tracked inventoryLevel(locationId: $loc) { quantities(names: ["available"]) { quantity } }
+                inventoryLevels(first: 5) { nodes { location { id isFulfillmentService } quantities(names: ["available"]) { quantity } } } } }
           }
         }`, { q, after, loc });
       const pv = d.productVariants;
@@ -147,6 +182,32 @@ const levelOf = (v) => {
   const q = v.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity;
   return q === undefined || q === null ? null : Number(q);
 };
+
+/**
+ * Stock d'une fiche vendue (pack, recharge, miroir) et l'entrepôt où l'écrire : celui de MyLink si la fiche y est
+ * stockée, sinon son seul autre entrepôt (ex. la recharge ZÉRO, rangée à l'adresse d'origine). Plusieurs autres
+ * entrepôts : on ne sait pas lequel choisir → null (on ne touche pas).
+ */
+function levelAndLocation(v, loc, geree = {}) {
+  const q = levelOf(v);
+  if (q !== null) return { qty: q, locationId: loc, geree: !!geree[loc] };
+  const others = (v.inventoryItem?.inventoryLevels?.nodes || []).filter((n) => n.location?.id && n.location.id !== loc);
+  if (others.length !== 1) return null;
+  const x = others[0].quantities?.[0]?.quantity;
+  const id = others[0].location.id;
+  return x === undefined || x === null ? null
+    : { qty: Number(x), locationId: id, geree: !!(others[0].location.isFulfillmentService ?? geree[id]) };
+}
+
+/**
+ * Politique de stock voulue (calcul pur) : voir l'en-tête. geree = entrepôt géré par MyLink (nombre non modifiable).
+ * Renvoie { politique, bloquable } ; bloquable = false si la cible est 0 mais que MyLink affiche encore du stock.
+ */
+function wantedPolicy(target, qty, geree) {
+  if (!geree) return { politique: 'DENY', bloquable: true };   // on écrit le nombre : Shopify bloque à 0
+  if (target > 0) return { politique: qty > 0 ? 'DENY' : 'CONTINUE', bloquable: true };
+  return { politique: 'DENY', bloquable: qty <= 0 };
+}
 
 const isTestOrder = (o) => (o.tags || []).includes('mmz-test')
   || (o.customAttributes || []).some((a) => a.key === '_mmz_test' && String(a.value) === '1');
@@ -191,11 +252,31 @@ async function writeQuantities(changes, loc, erreurs) {
           inventorySetQuantities(input: $input) @idempotent(key: "${key}") { userErrors { field message } }
         }`,
         { input: { name: 'available', reason: 'correction', referenceDocumentUri: 'mymoodz://stock-bundles',
-          quantities: lot.map((c) => ({ inventoryItemId: c.itemId, locationId: loc, quantity: c.apres, changeFromQuantity: c.avant })) } });
+          quantities: lot.map((c) => ({ inventoryItemId: c.itemId, locationId: c.locationId || loc, quantity: c.apres, changeFromQuantity: c.avant })) } });
       const ue = d.inventorySetQuantities?.userErrors || [];
       if (ue.length) erreurs.push(...ue.map((e) => e.message));
       else { ecrits += lot.length; lot.forEach((c) => lastWritten.set(c.itemId, c.apres)); }
     } catch (e) { erreurs.push(e.message); }
+  }
+  return ecrits;
+}
+
+/** Politique de stock (DENY / CONTINUE), par produit. N'écrit que les fiches dont la politique change. */
+async function writePolicies(changes, erreurs) {
+  let ecrits = 0;
+  const byProduct = {};
+  changes.forEach((c) => { (byProduct[c.productId] = byProduct[c.productId] || []).push(c); });
+  for (const [productId, lot] of Object.entries(byProduct)) {
+    try {
+      const d = await shopify.graphql(
+        `mutation Pol($p: ID!, $v: [ProductVariantsBulkInput!]!) {
+          productVariantsBulkUpdate(productId: $p, variants: $v) { userErrors { field message } }
+        }`,
+        { p: productId, v: lot.map((c) => ({ id: c.variantId, inventoryPolicy: c.apres })) });
+      const ue = d.productVariantsBulkUpdate?.userErrors || [];
+      if (ue.length) erreurs.push(...ue.map((e) => `politique ${lot.map((c) => c.sku).join(',')} : ${e.message}`));
+      else ecrits += lot.length;
+    } catch (e) { erreurs.push(`politique ${lot.map((c) => c.sku).join(',')} : ${e.message}`); }
   }
   return ecrits;
 }
@@ -221,7 +302,7 @@ async function run({ write = mode() === 'live' } = {}) {
   const sources = componentSources();
   const masters = masterHandles();
   const pm = pendingMode();
-  const loc = await locationId();
+  const { loc, geree } = await locationInfo();
 
   const comps = new Set();
   Object.values(bundles).forEach((b) => [...(b.pool || []), ...(b.parts || []).map((p) => p.sku)].forEach((c) => comps.add(c)));
@@ -257,13 +338,20 @@ async function run({ write = mode() === 'live' } = {}) {
 
   // 3. Ce qu'il faut écrire : miroirs (copie du composant) et packs/recharges (calcul)
   const targets = computeTargets(bundles, stock);
-  const changes = [], skipped = [];
+  const changes = [], politiques = [], nonBloquables = [], skipped = [];
   const consider = (sku, v, target, type) => {
     if (target === null || target === undefined) { skipped.push({ sku, handle: v.product?.handle, raison: 'composant inconnu' }); return; }
     if (!v.inventoryItem?.tracked) { skipped.push({ sku, handle: v.product?.handle, raison: 'stock non suivi', cible: target }); return; }
-    const cur = levelOf(v);
-    if (cur === null) { skipped.push({ sku, handle: v.product?.handle, raison: 'pas stocké dans cet entrepôt', cible: target }); return; }
-    if (cur !== target) changes.push({ type, sku, handle: v.product?.handle, itemId: v.inventoryItem.id, avant: cur, apres: target });
+    const lv = levelAndLocation(v, loc, geree);
+    if (lv === null) { skipped.push({ sku, handle: v.product?.handle, raison: 'pas stocké dans cet entrepôt', cible: target }); return; }
+    // Entrepôt géré par MyLink : on ne touche pas au nombre (Shopify le refuse), seulement à la politique.
+    if (!lv.geree && lv.qty !== target) changes.push({ type, sku, handle: v.product?.handle, itemId: v.inventoryItem.id, locationId: lv.locationId, avant: lv.qty, apres: target });
+    const w = wantedPolicy(target, lv.qty, lv.geree);
+    if (!w.bloquable) nonBloquables.push({ sku, handle: v.product?.handle, cible: target, stockMyLink: lv.qty });
+    if (v.inventoryPolicy !== w.politique && v.product?.id) {
+      politiques.push({ type, sku, handle: v.product?.handle, productId: v.product.id, variantId: v.id,
+        avant: v.inventoryPolicy, apres: w.politique, cible: target, stock: lv.qty, entrepotMyLink: lv.geree });
+    }
   };
   for (const c of comps) {
     for (const v of all[compSku(c)] || []) {
@@ -277,7 +365,18 @@ async function run({ write = mode() === 'live' } = {}) {
   }
 
   const erreurs = [];
-  const ecrits = write && changes.length ? await writeQuantities(changes, loc, erreurs) : 0;
+  const scopes = changes.length || politiques.length ? await appScopes() : null;   // lu aussi en aperçu : le journal dit s'il manque un droit
+  const manque = (s) => scopes && !scopes.has(s);
+  let ecrits = 0, politiquesEcrites = 0;
+  if (write && changes.length) {
+    if (manque('write_inventory')) erreurs.push('droit write_inventory manquant : nombres non écrits');
+    else ecrits = await writeQuantities(changes, loc, erreurs);
+  }
+  // La politique passe après les nombres : une fiche remise à son vrai stock avant de passer en DENY.
+  if (write && politiques.length) {
+    if (manque('write_products')) erreurs.push('droit write_products manquant : politiques de stock non écrites');
+    else politiquesEcrites = await writePolicies(politiques, erreurs);
+  }
 
   // 4. Stock par saveur pour le composeur
   const parVariante = {}, parSku = {};
@@ -293,9 +392,17 @@ async function run({ write = mode() === 'live' } = {}) {
   const report = { mode: mode(), ecriture: !!write, entrepot: loc, attente: pm, attenteTronquee,
     stockMaitre, enAttente, stockComposants: stock,
     composantsIntrouvables: manquants, composantsNonSuivis: nonSuivis, composantsAmbigus: ambigus,
-    changements: changes, ecrits, erreurs, ignores: skipped, metachamp };
-  console.log('[stock]', JSON.stringify({ mode: report.mode, attente: pm, changements: changes.length, ecrits, erreurs: erreurs.length,
+    changements: changes, ecrits, politiques, politiquesEcrites, nonBloquables, droits: scopes ? [...scopes] : null,
+    erreurs, ignores: skipped, metachamp };
+  console.log('[stock]', JSON.stringify({ mode: report.mode, attente: pm, changements: changes.length, ecrits,
+    politiques: politiques.length, politiquesEcrites, nonBloquables: nonBloquables.length, erreurs: erreurs.length,
+    droitsManquants: scopes ? ['write_inventory', 'write_products'].filter((x) => !scopes.has(x)) : 'non lus',
     introuvables: manquants, nonSuivis, ambigus: ambigus.length, metachamp }));
+  // Détail lisible dans les journaux de Render (une ligne par sorte)
+  if (changes.length) console.log('[stock] nombres', changes.map((c) => `${c.sku} ${c.avant}→${c.apres}`).join(' | '));
+  if (politiques.length) console.log('[stock] politiques', politiques.map((c) => `${c.sku} ${c.avant}→${c.apres} (cible ${c.cible}, stock ${c.stock})`).join(' | '));
+  if (nonBloquables.length) console.log('[stock] non bloquables', nonBloquables.map((c) => `${c.sku} cible ${c.cible} MyLink ${c.stockMyLink}`).join(' | '));
+  if (erreurs.length) console.log('[stock] erreurs', erreurs.slice(0, 5).join(' | '));
   return report;
 }
 
@@ -338,4 +445,4 @@ async function ensureInventoryWebhook(uri) {
   return 'created';
 }
 
-module.exports = { computeTargets, pickMaster, pendingDemand, run, schedule, onInventoryWebhook, ensureInventoryWebhook, mode };
+module.exports = { computeTargets, pickMaster, pendingDemand, levelAndLocation, wantedPolicy, run, schedule, onInventoryWebhook, ensureInventoryWebhook, mode };

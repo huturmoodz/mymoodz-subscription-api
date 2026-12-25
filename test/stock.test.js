@@ -177,3 +177,128 @@ test('synchro : métachamp réécrit seulement s\'il change ; STOCK_PENDING=off 
   assert.match(log.queries[1], /fulfillment_status:on_hold/);
   delete process.env.STOCK_PENDING;
 });
+
+// ── 25/12/2026 : fiche stockée ailleurs que chez MyLink, kit des deux gammes ──
+const { levelAndLocation } = require('../core/stock/sync');
+
+test('entrepôt d\'écriture : MyLink si la fiche y est, sinon son seul autre entrepôt, sinon on ne touche pas', () => {
+  const OTHER = 'gid://shopify/Location/1';
+  const lvl = (id, q) => ({ location: { id }, quantities: [{ quantity: q }] });
+  const atMyLink = { inventoryItem: { inventoryLevel: { quantities: [{ quantity: 5 }] }, inventoryLevels: { nodes: [lvl(LOC, 5)] } } };
+  assert.deepEqual(levelAndLocation(atMyLink, LOC), { qty: 5, locationId: LOC, geree: false });
+  assert.deepEqual(levelAndLocation(atMyLink, LOC, { [LOC]: true }), { qty: 5, locationId: LOC, geree: true });
+  const elsewhere = { inventoryItem: { inventoryLevel: null, inventoryLevels: { nodes: [lvl(OTHER, 192)] } } };
+  assert.deepEqual(levelAndLocation(elsewhere, LOC, { [LOC]: true }), { qty: 192, locationId: OTHER, geree: false });   // recharge ZÉRO à l'adresse d'origine
+  const two = { inventoryItem: { inventoryLevel: null, inventoryLevels: { nodes: [lvl(OTHER, 1), lvl('gid://shopify/Location/2', 3)] } } };
+  assert.equal(levelAndLocation(two, LOC), null);
+  assert.equal(levelAndLocation({ inventoryItem: { inventoryLevel: null } }, LOC), null);
+});
+
+test('kit ZÉRO & RITUEL : 1 boîte de chaque saveur des deux gammes + 1 diffuseur, la plus rare décide', () => {
+  const t = computeTargets(buildBundles(), {
+    'BTE-ZERO-MEN-03': 2560, 'BTE-ZERO-CIT-03': 2614, 'BTE-ZERO-PAS-03': 2621, 'BTE-ZERO-FRA-03': 2622,
+    'BTE-RIT-BN-03': 404, 'BTE-RIT-BE-03': 404, 'BTE-RIT-IC-03': 412, 'BTE-RIT-PF-03': 409, 'DIFF-RECH': 2836 });
+  assert.equal(t['KIT-ZERO-RIT-24'], 404);
+  assert.equal(t['PACK-ZERO-CHOIX-12'], 2604);   // à composer : 10 417 boîtes / 4, sous les 2 836 diffuseurs
+  assert.equal(t['PACK-RIT-BN-12'], 101);
+  const t0 = computeTargets(buildBundles(), {
+    'BTE-ZERO-MEN-03': 2560, 'BTE-ZERO-CIT-03': 2614, 'BTE-ZERO-PAS-03': 2621, 'BTE-ZERO-FRA-03': 0,
+    'BTE-RIT-BN-03': 404, 'BTE-RIT-BE-03': 404, 'BTE-RIT-IC-03': 412, 'BTE-RIT-PF-03': 409, 'DIFF-RECH': 2836 });
+  assert.equal(t0['KIT-ZERO-RIT-24'], 0);        // plus de Framboise : le kit ferme
+  assert.equal(t0['PACK-ZERO-MIX-12'], 0);       // le pack « 1 de chaque » ferme
+  assert.equal(t0['PACK-ZERO-CHOIX-12'], 1948);  // le pack à composer reste ouvert, sans Framboise
+  assert.equal(t0['REC-ZERO-1M'], 1948);
+  assert.equal(t0['PACK-ZERO-MEN-03'], 2560);    // les autres saveurs restent en vente
+});
+
+test('synchro : une fiche rangée à l\'adresse d\'origine est écrite là-bas', async () => {
+  const OTHER = 'gid://shopify/Location/1';
+  const saved = VARIANTS.slice();
+  const rec = VARIANTS.find((v) => v.sku === 'REC-ZERO-1M');
+  const idx = VARIANTS.indexOf(rec);
+  VARIANTS[idx] = { ...rec, inventoryItem: { id: item(77), tracked: true, inventoryLevel: null,
+    inventoryLevels: { nodes: [{ location: { id: OTHER }, quantities: [{ quantity: 192 }] }] } } };
+  process.env.STOCK_PENDING = 'off';
+  const log = fakeShopify();
+  try {
+    const r = await run({ write: true });
+    const w = log.writes.find((x) => x.inventoryItemId === item(77));
+    assert.ok(w, 'la recharge ZÉRO doit être écrite');
+    assert.equal(w.locationId, OTHER);
+    assert.equal(w.changeFromQuantity, 192);
+    assert.ok(r.changements.some((c) => c.sku === 'REC-ZERO-1M' && c.locationId === OTHER));
+  } finally {
+    VARIANTS.splice(0, VARIANTS.length, ...saved);
+    delete process.env.STOCK_PENDING;
+  }
+});
+
+
+// ── 25/12/2026 : l'entrepôt MyLink refuse qu'on écrive un nombre → on règle la politique de stock ──
+const { wantedPolicy } = require('../core/stock/sync');
+
+test('politique voulue : pack réalisable mais MyLink à 0 → continuer ; composant manquant → rupture', () => {
+  assert.deepEqual(wantedPolicy(2560, -24, true), { politique: 'CONTINUE', bloquable: true });   // pack 4 saveurs : MyLink n'écrit pas les kits
+  assert.deepEqual(wantedPolicy(0, -24, true), { politique: 'DENY', bloquable: true });          // plus de Framboise : le pack ferme
+  assert.deepEqual(wantedPolicy(2604, 2837, true), { politique: 'DENY', bloquable: true });      // pack à composer : MyLink y met le diffuseur, Shopify bloque à 0
+  assert.deepEqual(wantedPolicy(0, 12, true), { politique: 'DENY', bloquable: false });          // impossible à bloquer : signalé
+  assert.deepEqual(wantedPolicy(2604, 192, false), { politique: 'DENY', bloquable: true });      // entrepôt qu'on gère : nombre écrit, bloque à 0
+});
+
+test('synchro, entrepôt géré par MyLink : aucun nombre écrit là-bas, politiques réglées, recharge écrite à l\'adresse d\'origine', async () => {
+  const ML = 'gid://shopify/Location/126936613205', QUAI = 'gid://shopify/Location/52778729626';
+  const v = (id, sku, handle, qty, policy, at = ML) => ({ id: `gid://shopify/ProductVariant/${id}`, sku, inventoryPolicy: policy,
+    product: { id: `gid://shopify/Product/${handle}`, handle },
+    inventoryItem: { id: item(id), tracked: true, inventoryLevel: at === ML ? { quantities: [{ quantity: qty }] } : null,
+      inventoryLevels: { nodes: [{ location: { id: at, isFulfillmentService: at === ML }, quantities: [{ quantity: qty }] }] } } });
+  const stockFra = { n: 2622 };
+  const variants = () => [
+    v(1, 'BTE-ZERO-MEN-03', 'boite-zero', 2560, 'CONTINUE'), v(2, 'BTE-ZERO-CIT-03', 'boite-zero', 2614, 'CONTINUE'),
+    v(3, 'BTE-ZERO-PAS-03', 'boite-zero', 2621, 'CONTINUE'), v(4, 'BTE-ZERO-FRA-03', 'boite-zero', stockFra.n, 'CONTINUE'),
+    v(5, 'DIFF-RECH', 'diffuseur-essentiel-mymoodz', 2836, 'CONTINUE'),
+    v(21, 'PACK-ZERO-MIX-12', 'pack-decouverte-zero-les-4-saveurs', -24, 'CONTINUE'),
+    v(22, 'PACK-ZERO-CHOIX-12', 'pack-decouverte-zero-les-4-saveurs', 2837, 'CONTINUE'),
+    v(24, 'REC-ZERO-1M', 'recharge-zero-saveurs', 192, 'CONTINUE', QUAI),
+  ];
+  const log = { writes: [], pol: [], scopes: ['write_inventory', 'write_products'] };
+  shopify.graphql = async (q, vars) => {
+    if (q.includes('locations')) return { locations: { nodes: [
+      { id: QUAI, name: '71 Quai de la gare', isFulfillmentService: false }, { id: ML, name: 'FR00037', isFulfillmentService: true }] } };
+    if (q.includes('currentAppInstallation')) return { currentAppInstallation: { accessScopes: log.scopes.map((handle) => ({ handle })) } };
+    if (q.includes('productVariants(')) return { productVariants: { pageInfo: { hasNextPage: false }, nodes: variants() } };
+    if (q.includes('inventorySetQuantities')) { log.writes.push(...vars.input.quantities); return { inventorySetQuantities: { userErrors: [] } }; }
+    if (q.includes('productVariantsBulkUpdate')) { log.pol.push(...vars.v); return { productVariantsBulkUpdate: { userErrors: [] } }; }
+    if (q.includes('shop { id }')) return { shop: { id: 'gid://shopify/Shop/1' } };
+    if (q.includes('metafieldsSet')) return { metafieldsSet: { userErrors: [] } };
+    throw new Error('requête inattendue : ' + q.slice(0, 60));
+  };
+  process.env.STOCK_PENDING = 'off';
+  process.env.STOCK_LOCATION_ID = '126936613205';
+  try {
+    const r = await run({ write: true });
+    // Rien n'est écrit dans l'entrepôt MyLink ; la recharge (adresse d'origine) reçoit son nombre calculé
+    assert.ok(!log.writes.some((w) => w.locationId === ML));
+    assert.deepEqual(log.writes, [{ inventoryItemId: item(24), locationId: QUAI, quantity: 2604, changeFromQuantity: 192 }]);
+    const pol = Object.fromEntries(log.pol.map((x) => [x.id.split('/').pop(), x.inventoryPolicy]));
+    assert.deepEqual(pol, { 22: 'DENY', 24: 'DENY' });          // pack 4 saveurs reste en CONTINUE (réalisable, MyLink à −24)
+    assert.ok(!log.pol.some((x) => ['1', '2', '3', '4', '5'].includes(x.id.split('/').pop())));   // boîtes et diffuseur : jamais
+    assert.equal(r.nonBloquables.length, 0);
+
+    // Plus de Framboise : le pack « 1 de chaque » passe en rupture, le pack à composer et la recharge restent ouverts
+    stockFra.n = 0; log.writes = []; log.pol = [];
+    const r2 = await run({ write: true });
+    const pol2 = Object.fromEntries(log.pol.map((x) => [x.id.split('/').pop(), x.inventoryPolicy]));
+    assert.equal(pol2['21'], 'DENY');
+    assert.equal(r2.politiques.find((x) => x.sku === 'PACK-ZERO-MIX-12').cible, 0);
+    assert.equal(r2.changements.find((x) => x.sku === 'REC-ZERO-1M').apres, 1948);
+
+    // Droit manquant : rien d'écrit, l'erreur est dite
+    log.scopes = ['write_inventory']; log.pol = [];
+    const r3 = await run({ write: true });
+    assert.equal(log.pol.length, 0);
+    assert.ok(r3.erreurs.some((e) => /write_products/.test(e)));
+  } finally {
+    delete process.env.STOCK_PENDING;
+    delete process.env.STOCK_LOCATION_ID;
+  }
+});

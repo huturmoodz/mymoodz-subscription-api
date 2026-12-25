@@ -183,6 +183,17 @@
       "BTE-RIT-PF-03": 2,
       "DIFF-RECH": 1
     },
+    "KIT-ZERO-RIT-24": {
+      "BTE-ZERO-MEN-03": 1,
+      "BTE-ZERO-CIT-03": 1,
+      "BTE-ZERO-PAS-03": 1,
+      "BTE-ZERO-FRA-03": 1,
+      "BTE-RIT-BN-03": 1,
+      "BTE-RIT-BE-03": 1,
+      "BTE-RIT-IC-03": 1,
+      "BTE-RIT-PF-03": 1,
+      "DIFF-RECH": 1
+    },
     "POD-ZERO-MIX-12": {
       "BTE-ZERO-MEN-03": 1,
       "BTE-ZERO-CIT-03": 1,

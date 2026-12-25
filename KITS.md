@@ -51,6 +51,14 @@ jamais sur une fiche maître. Il écrit :
 
 Les ventes pas encore expédiées que Shopify n'a pas retirées de la fiche maître (packs, recharges, miroirs) sont déduites
 (`STOCK_PENDING`), pour ne jamais vendre deux fois la même boîte entre la commande et la remontée MyLink.
+
+L'entrepôt de MyLink est un service d'expédition qui gère son stock : Shopify refuse qu'une autre appli y écrive
+un nombre. Pour une fiche rangée là, la synchro règle seulement la politique « continuer à vendre en rupture » :
+CONTINUE si le pack est réalisable alors que MyLink affiche 0 ou moins (MyLink n'écrit pas le stock des kits),
+DENY si un composant obligatoire manque (la fiche passe en rupture) ou si MyLink affiche lui-même un nombre
+positif (Shopify bloque alors à 0). Une fiche rangée ailleurs (recharge ZÉRO à l'adresse d'origine) reçoit le
+nombre calculé et DENY. Les fiches maîtres (boîtes, diffuseur) ne sont jamais touchées. Droits : `write_inventory`
+et `write_products`.
 Une fiche non suivie en stock n'est jamais modifiée : le rapport la liste (« stock non suivi ») ; on active son suivi
 au moment d'allumer la synchro. Ancienne gamme : pas confiée à MyLink, absente de `compositions.json`, jamais touchée.
 Aperçu sans rien écrire : `GET /admin/stock/preview` ; synchro immédiate : `POST /admin/stock/sync` (en-tête `x-admin-key`).
@@ -85,7 +93,7 @@ Au démarrage, le serveur abonne l'app au webhook « commande créée » vers `/
 | `SHOPIFY_KITS_API_VERSION` | facultatif, version de l'API Admin (défaut `2026-10`) |
 | `STOCK_SYNC_MODE` | `off` (défaut), `dry` (calcule et journalise, n'écrit rien), `live` (écrit) |
 | `STOCK_PENDING` | `unfulfilled` (défaut : déduit toutes les ventes pas encore expédiées), `held` (seulement celles pas encore transmises à MyLink), `off` |
-| `STOCK_LOCATION_ID` | facultatif : entrepôt lu et écrit (sinon celui dont le nom contient « MyLink », sinon le premier) |
+| `STOCK_LOCATION_ID` | entrepôt de MyLink (FR00037 = `126936613205`). Sinon : celui dont le nom contient « MyLink », sinon le seul service d'expédition ; jamais « le premier » |
 | `STOCK_COMPONENT_MAP` | facultatif : JSON composant MyLink → SKU Shopify, si un composant a un autre SKU dans Shopify |
 | `DELAY_GUARD_MINUTES` | `0` (défaut) ; `15` en même temps que les flux Flow du délai logisticien |
 
