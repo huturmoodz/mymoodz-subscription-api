@@ -89,6 +89,21 @@ function pickMaster(variants, masters) {
   return { error: (variants || []).length ? 'non suivi' : 'introuvable' };
 }
 
+function remainingToShip(o, l) {
+  // Reste à expédier = quantité de la ligne − quantité déjà expédiée (expéditions réussies).
+  // Pas « unfulfilledQuantity » : Shopify le met à 0 dès que MyLink a accepté la demande, alors que
+  // rien n'est encore parti (constaté le 26/12/2026 : 48 commandes acceptées, 0 boîte retirée).
+  const current = Number(l.currentQuantity ?? l.unfulfilledQuantity ?? 0);
+  if (!(current > 0)) return 0;
+  if (!l.id || !Array.isArray(o.fulfillments)) return Math.min(Number(l.unfulfilledQuantity || 0), current);
+  let shipped = 0;
+  for (const f of o.fulfillments) {
+    if (f.status && f.status !== 'SUCCESS') continue;
+    for (const fl of f.fulfillmentLineItems?.nodes || []) if (fl.lineItem?.id === l.id) shipped += Number(fl.quantity || 0);
+  }
+  return Math.max(0, current - shipped);
+}
+
 /**
  * Demande en attente par composant (calcul pur) : unités vendues sur des commandes pas encore expédiées,
  * que Shopify n'a PAS déjà retirées du stock de la fiche maître.
@@ -103,7 +118,7 @@ function pendingDemand(orders, { bundles, masterVariantIds, componentOfSku }) {
   const add = (c, n) => { out[c] = (out[c] || 0) + n; };
   for (const o of orders || []) {
     for (const l of o.lineItems?.nodes || []) {
-      const n = Math.min(Number(l.unfulfilledQuantity || 0), Number(l.currentQuantity ?? l.unfulfilledQuantity ?? 0));
+      const n = remainingToShip(o, l);
       if (!l.sku || n <= 0) continue;
       if (l.variant?.id && masterVariantIds.has(l.variant.id)) continue;
       const b = bundles[l.sku];
@@ -225,7 +240,8 @@ async function openOrders(pm) {
         orders(first: 15, query: $q, after: $after) {
           pageInfo { hasNextPage endCursor }
           nodes { id tags customAttributes { key value }
-            lineItems(first: 30) { nodes { sku currentQuantity unfulfilledQuantity variant { id } } } }
+            lineItems(first: 30) { nodes { id sku currentQuantity unfulfilledQuantity variant { id } } }
+            fulfillments(first: 10) { status fulfillmentLineItems(first: 30) { nodes { quantity lineItem { id } } } } }
         }
       }`, { q, after });
     out.push(...(d.orders?.nodes || []).filter((o) => !isTestOrder(o)));
@@ -445,4 +461,4 @@ async function ensureInventoryWebhook(uri) {
   return 'created';
 }
 
-module.exports = { computeTargets, pickMaster, pendingDemand, levelAndLocation, wantedPolicy, run, schedule, onInventoryWebhook, ensureInventoryWebhook, mode };
+module.exports = { computeTargets, pickMaster, pendingDemand, remainingToShip, levelAndLocation, wantedPolicy, run, schedule, onInventoryWebhook, ensureInventoryWebhook, mode };
