@@ -50,7 +50,7 @@ jamais sur une fiche maître. Il écrit :
   qui ne peut pas lire la Boîte ZÉRO (non publiée). Ignoré par le thème s'il a plus de 24 h.
 
 Les ventes pas encore expédiées que Shopify n'a pas retirées de la fiche maître (packs, recharges, miroirs) sont déduites
-(`STOCK_PENDING`), pour ne jamais vendre deux fois la même boîte entre la commande et la remontée MyLink.
+(`STOCK_PENDING`), pour ne jamais vendre deux fois la même boîte entre la commande et la remontée MyLink. « Pas encore expédié » = quantité de la ligne moins ce qui est parti (expéditions réussies) : une commande acceptée par MyLink mais pas encore préparée reste donc réservée (Shopify, lui, la marque « plus à traiter » dès l'acceptation).
 
 L'entrepôt de MyLink est un service d'expédition qui gère son stock : Shopify refuse qu'une autre appli y écrive
 un nombre. Pour une fiche rangée là, la synchro règle seulement la politique « continuer à vendre en rupture » :

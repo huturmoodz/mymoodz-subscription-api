@@ -302,3 +302,32 @@ test('synchro, entrepôt géré par MyLink : aucun nombre écrit là-bas, politi
     delete process.env.STOCK_LOCATION_ID;
   }
 });
+
+// ── 26/12/2026 : une commande acceptée par MyLink mais pas encore expédiée reste réservée ──
+const { remainingToShip } = require('../core/stock/sync');
+
+test('reste à expédier : quantité de la ligne moins ce qui est parti, pas le champ « non traité » de Shopify', () => {
+  const l = { id: 'L1', currentQuantity: 2, unfulfilledQuantity: 0 };          // demande acceptée par MyLink : Shopify met 0
+  assert.equal(remainingToShip({ fulfillments: [] }, l), 2);
+  const partiel = { fulfillments: [{ status: 'SUCCESS', fulfillmentLineItems: { nodes: [{ quantity: 1, lineItem: { id: 'L1' } }] } }] };
+  assert.equal(remainingToShip(partiel, l), 1);
+  const annule = { fulfillments: [{ status: 'CANCELLED', fulfillmentLineItems: { nodes: [{ quantity: 2, lineItem: { id: 'L1' } }] } }] };
+  assert.equal(remainingToShip(annule, l), 2);                                  // expédition annulée : rien n'est parti
+  const parti = { fulfillments: [{ status: 'SUCCESS', fulfillmentLineItems: { nodes: [{ quantity: 2, lineItem: { id: 'L1' } }] } }] };
+  assert.equal(remainingToShip(parti, l), 0);
+  assert.equal(remainingToShip({}, { currentQuantity: 3, unfulfilledQuantity: 1 }), 1);   // ancienne forme (sans détail) : comme avant
+  assert.equal(remainingToShip({ fulfillments: [] }, { id: 'L2', currentQuantity: 0, unfulfilledQuantity: 0 }), 0);   // ligne retirée
+});
+
+test('packs transmis à MyLink, pas encore expédiés : leurs composants sont déduits', () => {
+  const orders = [
+    { lineItems: { nodes: [{ id: 'A', sku: 'PACK-ZERO-MIX-12', currentQuantity: 1, unfulfilledQuantity: 0 }] }, fulfillments: [] },
+    { lineItems: { nodes: [{ id: 'B', sku: 'PACK-RIT-MIX-12', currentQuantity: 1, unfulfilledQuantity: 0 }] }, fulfillments: [] },
+    { lineItems: { nodes: [{ id: 'C', sku: 'PACK-ZERO-MIX-12', currentQuantity: 1, unfulfilledQuantity: 0 }] },
+      fulfillments: [{ status: 'SUCCESS', fulfillmentLineItems: { nodes: [{ quantity: 1, lineItem: { id: 'C' } }] } }] },   // déjà parti
+  ];
+  const d = pendingDemand(orders, { bundles: buildBundles(), masterVariantIds: new Set(), componentOfSku: {} });
+  assert.equal(d['BTE-ZERO-MEN-03'], 1);
+  assert.equal(d['BTE-RIT-BN-03'], 1);
+  assert.equal(d['DIFF-RECH'], 2);
+});
