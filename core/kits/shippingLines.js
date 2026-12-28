@@ -12,6 +12,11 @@
 // point relais SANS point relais choisi part en « Standard » (domicile, même prix). Depuis le 28/12 les abonnements
 // n'ont plus le relais (profil d'expédition « Abonnements ») : ce filet ne sert qu'aux contrats d'avant.
 //
+// Nom connu de MyLink : le logiciel de MyLink range les commandes d'après le texte EXACT du mode de livraison. Un
+// abonnement qui arrive avec un nom qu'il ne connaît pas (anciens contrats : « Livraison Offerte »…) est renommé avant
+// l'envoi : « Standard » en France, « Livraison à Domicile avec Suivi 4-6 Jours » ailleurs, même prix. Un nom inconnu
+// qui ressemble à un Express ou à un relais n'est jamais deviné : la commande part telle quelle, avec le tag.
+//
 // Jamais : retirer une ligne payée (le total payé ne bouge pas), toucher une commande déjà envoyée à MyLink, deviner.
 // En cas de doute rien ne change, la commande part comme avant et porte le tag mmz-livraison-a-verifier.
 // Interrupteur : SHIPPING_CLEANUP = on (défaut) | dry (note seulement ce qu'il ferait) | off.
@@ -19,6 +24,9 @@
 const shopify = require('./shopify');
 
 const TAG = 'mmz-livraison-a-verifier';
+const INTERNATIONAL = 'Livraison à Domicile avec Suivi 4-6 Jours';
+// Les seuls noms que MyLink reconnaît (au caractère près) : ceux des profils d'expédition depuis le 23/12/2026.
+const MYLINK_NAMES = new Set(['Standard', 'Livraison Express + suivi (2-3j)', 'Livraison en point relais', INTERNATIONAL]);
 const cents = (x) => Math.round(Number(x || 0) * 100);
 const num = (id) => String(id || '').split('/').pop();
 const byId = (a, b) => (BigInt(num(a.id) || 0) < BigInt(num(b.id) || 0) ? -1 : 1);
@@ -31,6 +39,7 @@ const mode = () => {
 const QUERY = `query ModeLivraison($id: ID!) {
   order(id: $id) {
     id name tags cancelledAt currencyCode
+    shippingAddress { countryCodeV2 }
     shippingLines(first: 10) {
       nodes {
         id title code source isRemoved
@@ -52,6 +61,7 @@ const QUERY = `query ModeLivraison($id: ID!) {
 const paid = (l) => cents(l.currentDiscountedPriceSet?.shopMoney?.amount);
 const isRelay = (l) => /relais|2shop|pickup/i.test(l.title || '') || /^chronopost/i.test(l.code || '')
   || /chronopost/i.test(l.source || '');
+const isExpress = (l) => /express/i.test(l.title || '');
 const isSubscription = (o) => (o.lineItems?.nodes || [])
   .some((l) => l.sellingPlan && Number(l.currentQuantity ?? 1) > 0);
 const atLogistician = (fo) => Boolean(fo.assignedLocation?.location?.fulfillmentService);
@@ -96,6 +106,13 @@ function plan(o) {
   // Renouvellement en point relais sans point choisi : il partirait « relais » à une adresse de domicile.
   if (lines.length === 1 && sub && isRelay(lines[0]) && !o.relais?.value) {
     return { action: 'swap', remove: [lines[0]], add: { title: 'Standard', amount: (paid(lines[0]) / 100).toFixed(2) } };
+  }
+  // Abonnement avec un nom que MyLink ne connaît pas (ex. « Livraison Offerte » des anciens contrats) : même livraison
+  // à domicile, au nom qu'il connaît, au même prix. Comparaison exacte : MyLink ne reconnaît que le texte exact.
+  if (lines.length === 1 && sub && !MYLINK_NAMES.has(lines[0].title)) {
+    if (isRelay(lines[0]) || isExpress(lines[0])) return { action: 'alert', reason: 'nom_inconnu_de_mylink' };
+    const title = (o.shippingAddress?.countryCodeV2 || 'FR') === 'FR' ? 'Standard' : INTERNATIONAL;
+    return { action: 'swap', why: 'nom_inconnu', remove: [lines[0]], add: { title, amount: (paid(lines[0]) / 100).toFixed(2) } };
   }
   return { action: 'none', reason: lines.length ? 'un_seul_mode' : 'aucun_mode' };
 }
@@ -152,7 +169,9 @@ async function apply(o, p) {
     );
     check(r.orderEditAddShippingLine, 'orderEditAddShippingLine');
   }
-  const note = p.add
+  const note = p.why === 'nom_inconnu'
+    ? `MMZ-LIVRAISON : nom de livraison inconnu de MyLink (« ${p.remove[0].title} ») remplacé par « ${p.add.title} » (même livraison à domicile, même prix) par le serveur.`
+    : p.add
     ? `MMZ-LIVRAISON : renouvellement en point relais sans point relais choisi, passé en ${p.add.title} (domicile, même prix) par le serveur.`
     : `MMZ-LIVRAISON : mode des envois suivants de l'abonnement retiré par le serveur (${p.remove.map((l) => l.title).join(', ')}, 0 €). MyLink reçoit un seul mode : ${p.keep.title}.`;
   const commit = await shopify.graphql(
@@ -215,4 +234,4 @@ async function ensureSingleMode(orderId) {
   }
 }
 
-module.exports = { ensureSingleMode, plan, mode, isRelay, QUERY, TAG };
+module.exports = { ensureSingleMode, plan, mode, isRelay, QUERY, TAG, MYLINK_NAMES };
