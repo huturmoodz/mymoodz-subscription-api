@@ -73,6 +73,19 @@ Aperçu sans rien écrire : `GET /admin/stock/preview` ; synchro immédiate : `P
   ne porte pas l'attente posée par Flow (flux désactivé).
 - **À activer ensemble** : les 2 flux Flow + `DELAY_GUARD_MINUTES=15`.
 
+## Un seul mode de livraison chez MyLink (`core/kits/shippingLines.js`, depuis le 28/12/2026)
+- Première commande d'un abonnement : Shopify y enregistre deux lignes d'expédition (ce colis + « Envois récurrents »,
+  à 0 €). MyLink colle les deux titres et ne sait plus quel transporteur prendre. Juste avant l'envoi à MyLink (fin des
+  15 min), le serveur retire la ligne des envois suivants (édition de commande, client non prévenu, total inchangé).
+- Renouvellement en point relais sans point choisi (anciens contrats) : passé en « Standard » (domicile), même prix.
+- Jamais une ligne payée retirée, jamais une commande déjà chez MyLink. En cas de doute : rien ne change, la commande
+  part comme avant et porte le tag `mmz-livraison-a-verifier`. `SHIPPING_CLEANUP` = `on` (défaut), `dry`, `off`.
+- À la source : profil d'expédition « Abonnements — livraison à domicile » (créé par l'API le 28/12, absent de la page
+  Expédition de l'admin), rattaché aux 6 formules Seal ZÉRO Saveurs et RITUEL : Standard 0 €, Express 4,95 €, pas de
+  relais. Les envois récurrents prennent le moins cher : toujours Standard. Un produit ajouté à une formule existante
+  est couvert tout seul ; une **nouvelle formule Seal** doit être rattachée au profil (`deliveryProfileUpdate`,
+  `sellingPlanGroupsToAssociate`), sinon ses commandes repartent avec le relais en envois récurrents.
+
 ## Variables d'environnement (Render)
 | Variable | Rôle |
 |---|---|
@@ -96,6 +109,7 @@ Au démarrage, le serveur abonne l'app au webhook « commande créée » vers `/
 | `STOCK_LOCATION_ID` | entrepôt de MyLink (FR00037 = `126936613205`). Sinon : celui dont le nom contient « MyLink », sinon le seul service d'expédition ; jamais « le premier » |
 | `STOCK_COMPONENT_MAP` | facultatif : JSON composant MyLink → SKU Shopify, si un composant a un autre SKU dans Shopify |
 | `DELAY_GUARD_MINUTES` | `0` (défaut) ; `15` en même temps que les flux Flow du délai logisticien |
+| `SHIPPING_CLEANUP` | `on` (défaut) : un seul mode de livraison envoyé à MyLink ; `dry` : journalise seulement ; `off` : désactivé |
 
 Droits supplémentaires pour le stock : `read_products`, `read_inventory`, `write_inventory`, `read_locations`, et l'écriture
 du métachamp boutique (le rapport de synchro signale une erreur « métachamp » si elle est refusée).
