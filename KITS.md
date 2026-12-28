@@ -78,6 +78,11 @@ Aperçu sans rien écrire : `GET /admin/stock/preview` ; synchro immédiate : `P
   à 0 €). MyLink colle les deux titres et ne sait plus quel transporteur prendre. Juste avant l'envoi à MyLink (fin des
   15 min), le serveur retire la ligne des envois suivants (édition de commande, client non prévenu, total inchangé).
 - Renouvellement en point relais sans point choisi (anciens contrats) : passé en « Standard » (domicile), même prix.
+- Nom de livraison inconnu de MyLink sur un abonnement (anciens contrats : « Livraison Offerte »…) : MyLink range les
+  commandes d'après le texte exact du mode, donc le serveur le renomme « Standard » (France) ou « Livraison à Domicile
+  avec Suivi 4-6 Jours » (étranger), même prix. Noms reconnus : « Standard », « Livraison Express + suivi (2-3j) »,
+  « Livraison en point relais », « Livraison à Domicile avec Suivi 4-6 Jours ». Un nom inconnu qui ressemble à un
+  Express ou à un relais n'est pas deviné (tag à vérifier). Les commandes sans abonnement ne sont pas touchées.
 - Jamais une ligne payée retirée, jamais une commande déjà chez MyLink. En cas de doute : rien ne change, la commande
   part comme avant et porte le tag `mmz-livraison-a-verifier`. `SHIPPING_CLEANUP` = `on` (défaut), `dry`, `off`.
 - À la source : profil d'expédition « Abonnements — livraison à domicile » (créé par l'API le 28/12, absent de la page

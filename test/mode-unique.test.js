@@ -114,6 +114,42 @@ test('renouvellement en point relais sans point choisi → Standard, au même pr
   assert.deepEqual(p.add, { title: 'Standard', amount: '3.49' });
 });
 
+const INTL = 'Livraison à Domicile avec Suivi 4-6 Jours';
+
+test('ancien abonnement « Livraison Offerte » (MM#6228819) : renommé « Standard » pour MyLink, même prix', () => {
+  let p = shippingLines.plan(order([line(1, 'Livraison Offerte', '0.0')], [fo('a', 'Livraison Offerte')], { shippingAddress: { countryCodeV2: 'FR' } }));
+  assert.equal(p.action, 'swap');
+  assert.equal(p.why, 'nom_inconnu');
+  assert.deepEqual(ids(p.remove), ['1']);
+  assert.deepEqual(p.add, { title: 'Standard', amount: '0.00' });
+  p = shippingLines.plan(order([line(1, 'Livraison Offerte', '3.89')], [fo('a', 'Livraison Offerte')]));
+  assert.deepEqual(p.add, { title: 'Standard', amount: '3.89' }, 'adresse sans pays : France par défaut, prix gardé');
+});
+
+test('ancien abonnement hors de France : renommé au nom international connu de MyLink', () => {
+  const p = shippingLines.plan(order([line(1, 'Livraison Offerte')], [fo('a', 'Livraison Offerte')], { shippingAddress: { countryCodeV2: 'BE' } }));
+  assert.deepEqual(p.add, { title: INTL, amount: '0.00' });
+});
+
+test('comparaison au caractère près : « Standard » avec une espace en trop est corrigé', () => {
+  const p = shippingLines.plan(order([line(1, 'Standard ')], [fo('a', 'Standard ')]));
+  assert.equal(p.action, 'swap');
+  assert.equal(p.add.title, 'Standard');
+});
+
+test('nom inconnu qui ressemble à un Express ou à un relais : on ne devine pas (à vérifier, rien ne change)', () => {
+  assert.deepEqual(shippingLines.plan(order([line(1, 'Express 24h', '4.95')], [fo('a', 'Express 24h')])), { action: 'alert', reason: 'nom_inconnu_de_mylink' });
+  const relaisInconnu = line(1, '2Shop Direct', '0.0', { code: 'CHRONOPOST-11914-12055-5X', source: 'Chronopost' });
+  assert.deepEqual(shippingLines.plan(order([relaisInconnu], [fo('a', null)], { relais: { value: '1084P' } })), { action: 'alert', reason: 'nom_inconnu_de_mylink' });
+});
+
+test('noms connus de MyLink ou commande sans abonnement : rien ne change', () => {
+  for (const t of ['Standard', EXPRESS, INTL]) {
+    assert.equal(shippingLines.plan(order([line(1, t)], [fo('a', t)])).action, 'none', t);
+  }
+  assert.equal(shippingLines.plan(order([line(1, 'Livraison offerte')], [fo('a', 'Livraison offerte')], { lineItems: ONE_TIME })).action, 'none');
+});
+
 // ---------- Exécution (Shopify simulé) ----------
 
 const calls = [];
@@ -164,6 +200,20 @@ test('renouvellement relais sans point : retrait + ligne Standard au même prix,
   assert.equal(r.changed, true);
   assert.deepEqual(calls.map((c) => c[0]), ['orderEditBegin', 'orderEditRemoveShippingLine', 'orderEditAddShippingLine', 'orderEditCommit']);
   assert.equal(calls[2][1], 'Standard');
+});
+
+test('ancien abonnement « Livraison Offerte » : remplacé par « Standard » dans la même édition, avec une note claire', async () => {
+  mockShopify();
+  ORDER = order([line(6, 'Livraison Offerte', '0.0')], [fo('mylink', 'Livraison Offerte')], { shippingAddress: { countryCodeV2: 'FR' } });
+  let note = null;
+  const real = shopify.graphql;
+  shopify.graphql = async (q, v) => { if (q.includes('orderEditCommit')) note = v.note; return real(q, v); };
+  const r = await shippingLines.ensureSingleMode(ORDER.id);
+  assert.equal(r.changed, true);
+  assert.deepEqual(calls.map((c) => c[0]), ['orderEditBegin', 'orderEditRemoveShippingLine', 'orderEditAddShippingLine', 'orderEditCommit']);
+  assert.equal(calls[1][1], 'gid://shopify/CalculatedShippingLine/6');
+  assert.equal(calls[2][1], 'Standard');
+  assert.match(note, /inconnu de MyLink \(« Livraison Offerte »\) remplacé par « Standard »/);
 });
 
 test('dry : note seulement ; off : ne lit même pas la commande', async () => {
