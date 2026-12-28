@@ -4,6 +4,7 @@
 process.env.SHOPIFY_STORE_DOMAIN = 'test.myshopify.com';
 process.env.SHOPIFY_KITS_ACCESS_TOKEN = 'x';
 process.env.DELAY_GUARD_MINUTES = '15';
+process.env.SHIPPING_CLEANUP = 'off';   // le mode unique de livraison a ses propres tests (mode-unique.test.js)
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

@@ -22,6 +22,7 @@ const shopify = require('./shopify');
 const { isParentVariant, isPackVariant, config } = require('./config');
 const { withLock } = require('./lock');
 const unpaidAddons = require('./unpaidAddons');
+const shippingLines = require('./shippingLines');
 
 const HANDLE = 'mmz-delai';
 const MARK = 'MMZ-DELAI-15';
@@ -122,7 +123,17 @@ async function requestDue(order, now = Date.now(), opts = {}) {
     }
     return 0;
   }
-  const list = toRequest(order, now, minutes(), opts);
+  let list = toRequest(order, now, minutes(), opts);
+  // Un seul mode de livraison chez MyLink (règle du 28/12) : juste avant l'envoi, la ligne d'expédition des envois
+  // suivants d'un abonnement est retirée de la commande (voir shippingLines.js). Ne bloque jamais l'envoi.
+  if (list.length && shippingLines.mode() !== 'off') {
+    const r = await shippingLines.ensureSingleMode(order.id).catch((e) => ({ action: 'none', reason: e.message }));
+    if (r.changed) {
+      await wait();
+      order = await shopify.getOrder(order.id);
+      list = order ? toRequest(order, now, minutes(), opts) : [];
+    }
+  }
   for (const fo of list) await shopify.submitFulfillmentRequest(fo.id);
   if (list.length) console.log('[délai]', order.name, `${list.length} demande(s) envoyée(s) au logisticien`);
   return list.length;
