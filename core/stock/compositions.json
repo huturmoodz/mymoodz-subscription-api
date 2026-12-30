@@ -206,6 +206,18 @@
       "BTE-RIT-IC-03": 1,
       "BTE-RIT-PF-03": 1
     },
+    "POD-ZERO-MEN-12": {
+      "BTE-ZERO-MEN-03": 4
+    },
+    "POD-ZERO-CIT-12": {
+      "BTE-ZERO-CIT-03": 4
+    },
+    "POD-ZERO-PAS-12": {
+      "BTE-ZERO-PAS-03": 4
+    },
+    "POD-ZERO-FRA-12": {
+      "BTE-ZERO-FRA-03": 4
+    },
     "SEM-ZERO-MEN-03": {
       "BTE-ZERO-MEN-03": 1
     },
