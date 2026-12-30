@@ -206,10 +206,10 @@ async function nouvellesOffres(bundles) {
         `query Offres($q: String!, $after: String) {
           productVariants(first: 100, query: $q, after: $after) { pageInfo { hasNextPage endCursor }
             nodes { sku product { handle status } inventoryItem { requiresShipping } } }
-        }`, { q: ['PACK', 'POD', 'SEM', 'KIT', 'REC'].flatMap((p) => [`sku:${p}-ZERO*`, `sku:${p}-RIT*`]).join(' OR '), after });
+        }`, { q: ['PACK', 'POD', 'SEM', 'CAD', 'KIT', 'REC'].flatMap((p) => [`sku:${p}-ZERO*`, `sku:${p}-RIT*`]).join(' OR '), after });
       for (const v of d.productVariants?.nodes || []) {
         const sku = String(v.sku || '');
-        if (!/^(PACK|POD|SEM|KIT|REC)-(ZERO|RIT)-/.test(sku) || bundles[sku] || reconnues[sku]) continue;
+        if (!/^(PACK|POD|SEM|CAD|KIT|REC)-(ZERO|RIT)-/.test(sku) || bundles[sku] || reconnues[sku]) continue;
         if (v.product?.status === 'ARCHIVED' || v.inventoryItem?.requiresShipping === false) continue;
         const b = deduire(sku);
         if (b) reconnues[sku] = b;

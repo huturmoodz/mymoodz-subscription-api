@@ -59,7 +59,7 @@ function masterHandles() {
 }
 
 // Nos noms de SKU disent eux-mêmes ce qu'ils contiennent : POD-ZERO-FRA-12 = 12 pods = 4 boîtes Framboise,
-// PACK-… = la même chose avec le diffuseur, SEM-… = 1 boîte, MIX = autant de chaque saveur.
+// PACK-… = la même chose avec le diffuseur, SEM-… et CAD-… = 1 boîte, MIX = autant de chaque saveur.
 // Sert aux offres créées dans Shopify avant d'être ajoutées à compositions.json. La liste passe toujours d'abord.
 // Rien n'est deviné : un nom qui sort de la règle (kit, saveurs au choix, saveur inconnue) renvoie null.
 const SAVEURS = { ZERO: ['MEN', 'CIT', 'PAS', 'FRA'], RIT: ['BN', 'BE', 'IC', 'PF'] };
@@ -67,7 +67,7 @@ const PODS_PAR_BOITE = 3;
 function deduire(sku) {
   const s = String(sku || '');
   const boite = (g, x) => `BTE-${g}-${x}-03`;
-  let m = /^SEM-(ZERO|RIT)-([A-Z]+)-03$/.exec(s);
+  let m = /^(?:SEM|CAD)-(ZERO|RIT)-([A-Z]+)-03$/.exec(s);
   if (m) return SAVEURS[m[1]].includes(m[2]) ? { type: 'fixed', parts: [{ sku: boite(m[1], m[2]), qty: 1 }] } : null;
   m = /^(PACK|POD)-(ZERO|RIT)-([A-Z]+)-(\d{2})$/.exec(s);
   if (!m) return null;

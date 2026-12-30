@@ -344,6 +344,7 @@ test('un nom de SKU qui suit la règle donne exactement la composition déclaré
   assert.ok(n >= 50, `${n} offres vérifiées`);
   assert.deepEqual(deduire('POD-ZERO-FRA-24').parts, [{ sku: 'BTE-ZERO-FRA-03', qty: 8 }]);          // une offre qui n'existe pas encore
   assert.deepEqual(trie(deduire('PACK-ZERO-MIX-36')), ['BTE-ZERO-CIT-03x3', 'BTE-ZERO-FRA-03x3', 'BTE-ZERO-MEN-03x3', 'BTE-ZERO-PAS-03x3', 'DIFF-RECHx1']);
+  assert.deepEqual(deduire('CAD-RIT-BN-03').parts, [{ sku: 'BTE-RIT-BN-03', qty: 1 }]);
   for (const s of ['PACK-ZERO-CHOIX-12', 'REC-ZERO-1M', 'KIT-ZERO-RIT-24', 'POD-ZERO-12', 'PACK-BN-09', 'POD-ZERO-VAN-12', 'POD-ZERO-MEN-10', 'POD-RIT-MIX-09', 'POD-RIT-MEN-12', 'POD-ZERO-MEN-00', '', null]) assert.equal(deduire(s), null, String(s));
 });
 
