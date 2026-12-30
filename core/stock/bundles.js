@@ -58,4 +58,31 @@ function masterHandles() {
   return Array.isArray(list) ? list.map(String) : [];
 }
 
-module.exports = { buildBundles, componentSources, masterHandles };
+// Nos noms de SKU disent eux-mêmes ce qu'ils contiennent : POD-ZERO-FRA-12 = 12 pods = 4 boîtes Framboise,
+// PACK-… = la même chose avec le diffuseur, SEM-… = 1 boîte, MIX = autant de chaque saveur.
+// Sert aux offres créées dans Shopify avant d'être ajoutées à compositions.json. La liste passe toujours d'abord.
+// Rien n'est deviné : un nom qui sort de la règle (kit, saveurs au choix, saveur inconnue) renvoie null.
+const SAVEURS = { ZERO: ['MEN', 'CIT', 'PAS', 'FRA'], RIT: ['BN', 'BE', 'IC', 'PF'] };
+const PODS_PAR_BOITE = 3;
+function deduire(sku) {
+  const s = String(sku || '');
+  const boite = (g, x) => `BTE-${g}-${x}-03`;
+  let m = /^SEM-(ZERO|RIT)-([A-Z]+)-03$/.exec(s);
+  if (m) return SAVEURS[m[1]].includes(m[2]) ? { type: 'fixed', parts: [{ sku: boite(m[1], m[2]), qty: 1 }] } : null;
+  m = /^(PACK|POD)-(ZERO|RIT)-([A-Z]+)-(\d{2})$/.exec(s);
+  if (!m) return null;
+  const [, genre, g, x] = m;
+  const n = Number(m[4]) / PODS_PAR_BOITE;
+  if (!Number.isInteger(n) || n < 1) return null;
+  let parts;
+  if (x === 'MIX') {
+    const chacune = n / SAVEURS[g].length;
+    if (!Number.isInteger(chacune)) return null;
+    parts = SAVEURS[g].map((y) => ({ sku: boite(g, y), qty: chacune }));
+  } else if (SAVEURS[g].includes(x)) parts = [{ sku: boite(g, x), qty: n }];
+  else return null;
+  if (genre === 'PACK') parts.push({ sku: 'DIFF-RECH', qty: 1 });
+  return { type: 'fixed', parts };
+}
+
+module.exports = { buildBundles, componentSources, masterHandles, deduire };

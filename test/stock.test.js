@@ -334,3 +334,27 @@ test('packs transmis à MyLink, pas encore expédiés : leurs composants sont d�
   assert.equal(d['BTE-RIT-BN-03'], 1);
   assert.equal(d['DIFF-RECH'], 2);
 });
+
+test('un nom de SKU qui suit la règle donne exactement la composition déclarée, et rien n’est deviné hors règle', () => {
+  const { deduire } = require('../core/stock/bundles');
+  const B = buildBundles();
+  const trie = (b) => b.parts.map((p) => `${p.sku}x${p.qty}`).sort();
+  let n = 0;
+  for (const [sku, b] of Object.entries(B)) { const d = deduire(sku); if (!d) continue; n += 1; assert.equal(b.type, 'fixed', sku); assert.deepEqual(trie(d), trie(b), sku); }
+  assert.ok(n >= 50, `${n} offres vérifiées`);
+  assert.deepEqual(deduire('POD-ZERO-FRA-24').parts, [{ sku: 'BTE-ZERO-FRA-03', qty: 8 }]);          // une offre qui n'existe pas encore
+  assert.deepEqual(trie(deduire('PACK-ZERO-MIX-36')), ['BTE-ZERO-CIT-03x3', 'BTE-ZERO-FRA-03x3', 'BTE-ZERO-MEN-03x3', 'BTE-ZERO-PAS-03x3', 'DIFF-RECHx1']);
+  for (const s of ['PACK-ZERO-CHOIX-12', 'REC-ZERO-1M', 'KIT-ZERO-RIT-24', 'POD-ZERO-12', 'PACK-BN-09', 'POD-ZERO-VAN-12', 'POD-ZERO-MEN-10', 'POD-RIT-MIX-09', 'POD-RIT-MEN-12', 'POD-ZERO-MEN-00', '', null]) assert.equal(deduire(s), null, String(s));
+});
+
+test('nouvelle offre dans Shopify : reconnue par son nom, une offre hors règle est signalée, une panne ne bloque rien', async (t) => {
+  const { nouvellesOffres } = require('../core/stock/sync');
+  const vrai = shopify.graphql; t.after(() => { shopify.graphql = vrai; });
+  const v = (sku, status = 'UNLISTED', requiresShipping = true) => ({ sku, product: { handle: 'h', status }, inventoryItem: { requiresShipping } });
+  shopify.graphql = async () => ({ productVariants: { pageInfo: { hasNextPage: false }, nodes: [v('POD-ZERO-FRA-24'), v('POD-ZERO-MEN-12'), v('KIT-RIT-NOEL-12'), v('PACK-ZERO-NEW-12', 'ARCHIVED'), v('PACK-ZERO-PDF-01', 'ACTIVE', false), v('MODZ')] } });
+  const r = await nouvellesOffres(buildBundles());
+  assert.deepEqual(Object.keys(r.reconnues), ['POD-ZERO-FRA-24']);   // déjà déclarée : pas touchée
+  assert.deepEqual(r.inconnues.map((x) => x.sku), ['KIT-RIT-NOEL-12']);
+  shopify.graphql = async () => { throw new Error('réseau'); };
+  assert.deepEqual(await nouvellesOffres(buildBundles()), { reconnues: {}, inconnues: [], erreur: 'réseau' });
+});

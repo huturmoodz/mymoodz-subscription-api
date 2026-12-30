@@ -38,7 +38,7 @@
 
 const crypto = require('crypto');
 const shopify = require('../kits/shopify');
-const { buildBundles, componentSources, masterHandles } = require('./bundles');
+const { buildBundles, componentSources, masterHandles, deduire } = require('./bundles');
 
 const mode = () => String(process.env.STOCK_SYNC_MODE || 'off').toLowerCase();
 const pendingMode = () => {
@@ -193,6 +193,35 @@ async function variantsBySkus(skus, loc) {
   return res;
 }
 
+/**
+ * Offres de la gamme actuelle présentes dans Shopify mais absentes de compositions.json : reconnues par leur nom
+ * quand il suit la règle, sinon signalées. Une panne ici n'empêche jamais la synchro des offres déclarées.
+ */
+async function nouvellesOffres(bundles) {
+  const reconnues = {}, inconnues = [];
+  try {
+    let after = null, pages = 0;
+    do {
+      const d = await shopify.graphql(
+        `query Offres($q: String!, $after: String) {
+          productVariants(first: 100, query: $q, after: $after) { pageInfo { hasNextPage endCursor }
+            nodes { sku product { handle status } inventoryItem { requiresShipping } } }
+        }`, { q: ['PACK', 'POD', 'SEM', 'KIT', 'REC'].flatMap((p) => [`sku:${p}-ZERO*`, `sku:${p}-RIT*`]).join(' OR '), after });
+      for (const v of d.productVariants?.nodes || []) {
+        const sku = String(v.sku || '');
+        if (!/^(PACK|POD|SEM|KIT|REC)-(ZERO|RIT)-/.test(sku) || bundles[sku] || reconnues[sku]) continue;
+        if (v.product?.status === 'ARCHIVED' || v.inventoryItem?.requiresShipping === false) continue;
+        const b = deduire(sku);
+        if (b) reconnues[sku] = b;
+        else if (!inconnues.some((x) => x.sku === sku)) inconnues.push({ sku, handle: v.product?.handle });
+      }
+      after = d.productVariants?.pageInfo?.hasNextPage ? d.productVariants.pageInfo.endCursor : null;
+      pages += 1;
+    } while (after && pages < 10);
+  } catch (e) { return { reconnues, inconnues, erreur: e.message }; }
+  return { reconnues, inconnues };
+}
+
 const levelOf = (v) => {
   const q = v.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity;
   return q === undefined || q === null ? null : Number(q);
@@ -315,6 +344,8 @@ async function writeMetafield(payload, erreurs) {
 
 async function run({ write = mode() === 'live' } = {}) {
   const bundles = buildBundles();
+  const nouvelles = await nouvellesOffres(bundles);
+  Object.assign(bundles, nouvelles.reconnues);
   const sources = componentSources();
   const masters = masterHandles();
   const pm = pendingMode();
@@ -407,6 +438,7 @@ async function run({ write = mode() === 'live' } = {}) {
 
   const report = { mode: mode(), ecriture: !!write, entrepot: loc, attente: pm, attenteTronquee,
     stockMaitre, enAttente, stockComposants: stock,
+    offresReconnues: Object.keys(nouvelles.reconnues), offresInconnues: nouvelles.inconnues, offresErreur: nouvelles.erreur || null,
     composantsIntrouvables: manquants, composantsNonSuivis: nonSuivis, composantsAmbigus: ambigus,
     changements: changes, ecrits, politiques, politiquesEcrites, nonBloquables, droits: scopes ? [...scopes] : null,
     erreurs, ignores: skipped, metachamp };
@@ -418,6 +450,9 @@ async function run({ write = mode() === 'live' } = {}) {
   if (changes.length) console.log('[stock] nombres', changes.map((c) => `${c.sku} ${c.avant}→${c.apres}`).join(' | '));
   if (politiques.length) console.log('[stock] politiques', politiques.map((c) => `${c.sku} ${c.avant}→${c.apres} (cible ${c.cible}, stock ${c.stock})`).join(' | '));
   if (nonBloquables.length) console.log('[stock] non bloquables', nonBloquables.map((c) => `${c.sku} cible ${c.cible} MyLink ${c.stockMyLink}`).join(' | '));
+  if (report.offresReconnues.length) console.log('[stock] offres reconnues par leur nom', report.offresReconnues.join(', '));
+  if (report.offresInconnues.length) console.log('[stock] OFFRES INCONNUES, à ajouter dans compositions.json', report.offresInconnues.map((x) => `${x.sku} (${x.handle})`).join(' | '));
+  if (report.offresErreur) console.log('[stock] nouvelles offres non vérifiées', report.offresErreur);
   if (erreurs.length) console.log('[stock] erreurs', erreurs.slice(0, 5).join(' | '));
   return report;
 }
@@ -461,4 +496,4 @@ async function ensureInventoryWebhook(uri) {
   return 'created';
 }
 
-module.exports = { computeTargets, pickMaster, pendingDemand, remainingToShip, levelAndLocation, wantedPolicy, run, schedule, onInventoryWebhook, ensureInventoryWebhook, mode };
+module.exports = { nouvellesOffres, computeTargets, pickMaster, pendingDemand, remainingToShip, levelAndLocation, wantedPolicy, run, schedule, onInventoryWebhook, ensureInventoryWebhook, mode };
