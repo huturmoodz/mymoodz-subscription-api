@@ -13,6 +13,7 @@ test('compositions : les fiches maîtres déclarées sont la Boîte ZÉRO, la Bo
     [['BTE-ZERO-MEN-03', 1], ['BTE-ZERO-CIT-03', 1], ['BTE-ZERO-PAS-03', 1], ['BTE-ZERO-FRA-03', 1], ['DIFF-RECH', 1]]);
   assert.equal(B['POD-ZERO-MIX-12'].parts.some((p) => p.sku === 'DIFF-RECH'), false);   // offre après achat : sans diffuseur
   assert.deepEqual(B['POD-RIT-PF-09'].parts, [{ sku: 'BTE-RIT-PF-03', qty: 3 }]);
+  for (const g of ['MEN', 'CIT', 'PAS', 'FRA']) assert.deepEqual(B[`POD-ZERO-${g}-12`].parts, [{ sku: `BTE-ZERO-${g}-03`, qty: 4 }]);   // 1 mois d'une seule saveur : 4 boîtes, sans diffuseur
   assert.equal(B['PACK-BN-09'], undefined);   // ancienne gamme : pas confiée à MyLink
 });
 
@@ -32,6 +33,8 @@ test('plus de Citron : seuls ce qui contient du Citron ferme ; les autres saveur
   const t = computeTargets(buildBundles(), { 'BTE-ZERO-MEN-03': 20, 'BTE-ZERO-CIT-03': 0, 'BTE-ZERO-PAS-03': 20, 'BTE-ZERO-FRA-03': 20, 'DIFF-RECH': 50 });
   assert.equal(t['PACK-ZERO-CIT-03'], 0);
   assert.equal(t['POD-ZERO-CIT-09'], 0);
+  assert.equal(t['POD-ZERO-CIT-12'], 0);           // 1 mois de Citron : fermé, les trois autres restent
+  assert.equal(t['POD-ZERO-MEN-12'], 5);           // 20 boîtes / 4
   assert.equal(t['PACK-ZERO-MEN-03'], 20);
   assert.equal(t['POD-ZERO-MEN-09'], 6);
   assert.equal(t['PACK-ZERO-MIX-12'], 0);           // le mélange des 4 a besoin d'un Citron
